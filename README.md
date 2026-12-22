@@ -12,7 +12,54 @@ This configuration creates the following resources
 -  Internet Gateway
 -  Public Subnet
 -  Routing Table
--  Compute Resources
+-  Security List (shared ingress rules for all instances)
+-  Network Security Group — Pangolin (oci-arm-2 only)
+-  Compute Resources (4 instances: 2 ARM + 2 AMD)
+-  Reserved Public IP
+
+### Architecture Diagram
+
+```mermaid
+graph TB
+    Internet(["🌐 Internet\n0.0.0.0/0"])
+
+    subgraph Tenancy["OCI Tenancy"]
+        subgraph Compartment["Compartment: terraform"]
+
+            subgraph VCN["VCN — vcn (10.0.0.0/16)"]
+                IGW["🔀 Internet Gateway\nigw"]
+
+                subgraph PublicSubnet["Public Subnet — 10.0.0.0/24"]
+                    RT["📋 Route Table\nrt-public-subnet\n0.0.0.0/0 → IGW"]
+                    SL["🛡 Security List\nsecurity-list-public-subnet\n─────────────────\nIngress:\n  TCP 22  (SSH)\n  TCP 443 (HTTPS)\n  ICMP 3/4\n  ALL from 10.0.0.0/16\nEgress:\n  ALL → 0.0.0.0/0"]
+
+                    subgraph Instances["Compute Instances (Ubuntu 24.04, 50 GB boot)"]
+                        ARM1["🖥 oci-arm-1\nVM.Standard.A1.Flex\n2 oCPU / 12 GB"]
+                        ARM2["🖥 oci-arm-2\nVM.Standard.A1.Flex\n2 oCPU / 12 GB"]
+                        AMD1["🖥 oci-amd-1\nVM.Standard.E2.1.Micro\n1 oCPU / 1 GB"]
+                        AMD2["🖥 oci-amd-2\nVM.Standard.E2.1.Micro\n1 oCPU / 1 GB"]
+                    end
+
+                    NSG["🛡 NSG: oci-arm-2-pangolin\n─────────────────\nIngress:\n  TCP 80  (HTTP)\n  UDP 51820 (Pangolin)\n  UDP 21820 (Pangolin clients)"]
+                end
+            end
+
+            PIP["📌 Reserved Public IP\ntf-rt-public-reserved-ip"]
+        end
+    end
+
+    Internet -->|"TCP 22 / TCP 443\nICMP"| SL
+    Internet -->|"TCP 80 / UDP 51820\nUDP 21820"| NSG
+    Internet <-->|"route via IGW"| IGW
+    IGW --> RT
+    RT --> PublicSubnet
+    SL --> ARM1
+    SL --> ARM2
+    SL --> AMD1
+    SL --> AMD2
+    NSG --> ARM2
+    PIP -.->|"manually assigned"| Compartment
+```
 
 > **NOTE:**
 >
@@ -127,12 +174,51 @@ This configuration creates the following resources
     ```
 -   Apply provisioning plan
     ```shell
-    tofy apply
+    tofu apply
     ```
 
 ## OCI Compute Instances Configuration
 
 Ansible is used to configure all servers running in OCI
+
+### Configuration Diagram
+
+```mermaid
+graph TB
+    subgraph Inventory["Ansible Inventory — group: oci"]
+        ARM1["oci-arm-1\noci-arm-1.oci.ricsanfre.com"]
+        ARM2["oci-arm-2\noci-arm-2.oci.ricsanfre.com"]
+        AMD1["oci-amd-1\noci-amd-1.oci.ricsanfre.com"]
+        AMD2["oci-amd-2\noci-amd-2.oci.ricsanfre.com"]
+    end
+
+    subgraph Playbooks["Playbooks (make <target>)"]
+        PB1["📦 upgrade-os-packages.yml\nmake os-upgrade\n────────────────\napt update + dist-upgrade\nreboot if kernel updated"]
+
+        PB2["🐳 configure_docker.yml\nmake configure-docker\n────────────────\nrole: ricsanfre.docker\n  • Install Docker Engine\n  • cgroupdriver=systemd\n  • log-driver: json-file (max 100 MB)\n  • data-root: /var/docker/lib\n  • Add ubuntu user to docker group"]
+
+        subgraph PB3["🔥 configure-iptables.yml\nmake configure-iptables"]
+            SharedRules["group_vars/oci.yaml — all hosts\n────────────────\n#5  TCP 443  (HTTPS, NEW)\n#6  TCP 2376  (Docker CLI)\n#7  TCP 2377  (Docker Swarm)\n#8  TCP 7946  (Swarm discovery TCP)\n#9  UDP 7946  (Swarm discovery UDP)\n#10 UDP 4789  (Swarm overlay)\n────────────────\nSave → /etc/iptables/rules.v4"]
+            ExtraRules["host_vars/oci-arm-2.yaml — oci-arm-2 only\n────────────────\n#11 TCP 80    (HTTP)\n#12 UDP 51820 (Pangolin server)\n#13 UDP 21820 (Pangolin clients)"]
+        end
+    end
+
+    Inventory -->|"all hosts"| PB1
+    Inventory -->|"all hosts"| PB2
+    Inventory -->|"all hosts\ninput_rules"| SharedRules
+    ARM2 -->|"additional_input_rules"| ExtraRules
+
+    subgraph BaseIPTables["Pre-existing iptables INPUT chain (OCI default)"]
+        R1["#1 ACCEPT — RELATED,ESTABLISHED"]
+        R2["#2 ACCEPT — ICMP"]
+        R3["#3 ACCEPT — lo (loopback)"]
+        R4["#4 ACCEPT — TCP 22 (SSH, NEW)"]
+        R5["#5 REJECT — all (icmp-host-prohibited)"]
+    end
+
+    SharedRules -->|"inserts rules\nbefore REJECT"| BaseIPTables
+    ExtraRules  -->|"inserts rules\nbefore REJECT"| BaseIPTables
+```
 
 ### Procedure
 
