@@ -14,6 +14,13 @@ mistake affects every routed service.
 - Application node: run `docker exec` / `docker cp` / `docker run` commands
   on `oci-amd-1`
 
+Set values for the upgrade:
+
+```shell
+NEW_IMAGE='docker.io/library/traefik:v3.8.3@sha256:...'  # from Renovate PR
+TRAEFIK_NODE=ubuntu@oci-amd-1.oci.ricsanfre.com
+```
+
 > **Downtime:** Traefik has one replica and binds host ports 80/443 directly.
 > Swarm must stop the old task before starting the new one (start-first
 > cannot bind the same host ports twice), so all HTTP/HTTPS traffic has a
@@ -69,13 +76,6 @@ If `/acme.json` exists outside the volume:
    Verify Traefik starts with the new static config and still serves the
    existing certificates. Remove the obsolete Swarm config object once the
    new task is healthy.
-
-Set values for the upgrade:
-
-```shell
-NEW_IMAGE='docker.io/library/traefik:v3.8.3@sha256:...'  # from Renovate PR
-TRAEFIK_NODE=ubuntu@oci-amd-1.oci.ricsanfre.com
-```
 
 ## 1. Review the Renovate PR
 
