@@ -23,13 +23,52 @@ mistake affects every routed service.
 > `compose.yaml` contains other unapplied changes. Use
 > `docker service update --image ...`.
 
-> **ACME state caveat:** `traefik.yaml` currently uses
+> **ACME state caveat:** The deployed config previously used
 > `storage: acme.json` (relative to `/`), while the persistent volume is
-> mounted at `/var/traefik/certs`. That means `/acme.json` is likely not
-> persisted across container recreation. Check and back it up before
-> upgrading; if it is outside the volume, either fix the storage path in a
-> separate config change or accept that Traefik will re-issue certificates
-> via the IONOS DNS-01 challenge after the container is recreated.
+> mounted at `/var/traefik/certs`. That puts ACME state in `/acme.json`
+> outside the volume, so recreating the container loses certificates and
+> forces re-issuance via DNS-01. Use the config fix below before upgrading
+> if the live container still writes `/acme.json`.
+
+### Fixing ACME storage persistence
+
+If `/acme.json` exists outside the volume:
+
+1. Back up the live file and copy it into the `traefik_traefik_certs` volume
+   on `oci-amd-1`:
+
+   ```shell
+   TRAEFIK=$(ssh "$TRAEFIK_NODE" 'docker ps -q --filter name=traefik_traefik')
+   ssh "$TRAEFIK_NODE" "docker cp $TRAEFIK:/acme.json /tmp/traefik-acme.json"
+
+   ssh "$TRAEFIK_NODE" \
+     'docker run --rm \
+      -v traefik_traefik_certs:/data \
+      -v /tmp/traefik-acme.json:/tmp/acme.json:ro \
+      alpine sh -c "cp /tmp/acme.json /data/acme.json && chmod 600 /data/acme.json"'
+   ```
+
+2. Keep a copy of `/tmp/traefik-acme.json` off the node for rollback.
+3. Change `storage` in `docker-swarm/traefik/config/traefik.yaml` to:
+
+   ```yaml
+   storage: /var/traefik/certs/acme.json
+   ```
+
+4. **Swarm configs are immutable.** Re-running `docker stack deploy` after
+   editing a config file will fail or not update the config. Bump the config
+   reference in `docker-swarm/traefik/compose.yaml` (for example rename
+   `traefik_config` to `traefik_config_v2` in both the service `configs`
+   entry and the top-level `configs` section, keeping the same `target`),
+   then deploy:
+
+   ```shell
+   docker stack deploy -c compose.yaml traefik
+   ```
+
+   Verify Traefik starts with the new static config and still serves the
+   existing certificates. Remove the obsolete Swarm config object once the
+   new task is healthy.
 
 Set values for the upgrade:
 
