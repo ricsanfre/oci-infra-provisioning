@@ -1,6 +1,6 @@
 services:
   db:
-    image: mariadb:lts
+    image: mariadb:11.8.10
     hostname: mariadb
     networks:
       - backend
@@ -31,7 +31,7 @@ services:
   matomo:
     depends_on:
       - db
-    image: matomo
+    image: matomo:6.0.1
     hostname: matomo
     restart: always
     networks:
