@@ -44,7 +44,7 @@ certificatesResolvers:
   ionos:
     acme:
       email: admin@ricsanfre.com
-      storage: acme.json
+      storage: /var/traefik/certs/acme.json
       dnsChallenge:
         provider: ionos
         resolvers: 
