@@ -22,7 +22,7 @@ services:
       - IONOS_API_KEY_FILE=/run/secrets/ionos-api-key # See required format of IONOS_API_KEY in https://go-acme.github.io/lego/dns/ionos/
 
     configs:
-      - source: traefik_config_v2
+      - source: traefik_config_v3
         target: /etc/traefik/traefik.yaml
       - source: traefik_middlewares
         target: /etc/traefik/files/middlewares.yaml
@@ -55,7 +55,7 @@ volumes:
 
 # Configurations
 configs:
-  traefik_config_v2:
+  traefik_config_v3:
     file: ./config/traefik.yaml
   traefik_middlewares:
     file: ./config/files/middlewares.yaml
