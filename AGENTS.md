@@ -18,6 +18,7 @@ Repository for provisioning and configuring an Oracle Cloud Infrastructure (OCI)
   - `traefik/` — reverse proxy (pinned to `oci-amd-1`, host ports 80/443, IONOS DNS-01 ACME, file + Swarm providers, external `frontend` network)
   - `matomo/` — Matomo + MariaDB (pinned to `oci-arm-1`, external `frontend`/`backend` networks)
   - `whoami/` — test service (pinned to `oci-amd-2`, external `frontend` network)
+- `runbook/` — operational procedures; see `runbook/matomo-upgrade.md` for upgrading Matomo (including the Docker volume code-copy caveat) and handling Renovate image PRs.
 - `README.md` — authoritative architecture diagrams, provisioning procedure, and manual steps (Swarm init, overlay network creation, Traefik/Matomo operations).
 - Root `Makefile` is stale (references a non-existent `update.yml`); use `ansible/Makefile` targets instead.
 
