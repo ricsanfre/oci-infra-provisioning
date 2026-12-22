@@ -64,10 +64,11 @@ If `/acme.json` exists outside the volume:
 
 4. **Swarm configs are immutable.** Re-running `docker stack deploy` after
    editing a config file will fail or not update the config. Bump the config
-   reference in `docker-swarm/traefik/compose.yaml` (for example rename
-   `traefik_config` to `traefik_config_v2` in both the service `configs`
-   entry and the top-level `configs` section, keeping the same `target`),
-   then deploy:
+   reference in `docker-swarm/traefik/compose.yaml` to a new unused name
+   (check `docker config ls | grep traefik`; for example replace
+   `traefik_config_v2` with `traefik_config_v3` in both the service
+   `configs` entry and the top-level `configs` section, keeping the same
+   `target`), then deploy:
 
    ```shell
    docker stack deploy -c compose.yaml traefik
