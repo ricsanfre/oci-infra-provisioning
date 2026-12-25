@@ -1,0 +1,47 @@
+services:
+  openbao:
+    image: openbao/openbao:2.7.4
+    command:
+      - /bin/sh
+      - -c
+      - "mkdir -p /openbao/plugins && exec bao server -config=/openbao/config"
+    cap_add:
+      - IPC_LOCK
+    environment:
+      BAO_ADDR: "http://127.0.0.1:8200"
+    configs:
+      - source: openbao_hcl
+        target: /openbao/config/openbao.hcl
+    volumes:
+      - openbao_data:/openbao/file
+      - openbao_logs:/openbao/logs
+    networks:
+      - frontend
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == oci-amd-2
+      restart_policy:
+        condition: on-failure
+      labels:
+        - "traefik.enable=true"
+        - "traefik.swarm.network=frontend"
+        - "traefik.http.routers.openbao.rule=Host(`bao-transit.ricsanfre.com`) && (PathPrefix(`/v1/transit/encrypt/local-autounseal-`) || PathPrefix(`/v1/transit/decrypt/local-autounseal-`) || Path(`/v1/auth/token/renew-self`))"
+        - "traefik.http.routers.openbao.entrypoints=websecure"
+        - "traefik.http.routers.openbao.tls=true"
+        - "traefik.http.routers.openbao.tls.certresolver=ionos"
+        - "traefik.http.services.openbao.loadbalancer.server.port=8200"
+
+configs:
+  openbao_hcl:
+    file: ./config/openbao.hcl
+
+volumes:
+  openbao_data:
+  openbao_logs:
+
+networks:
+  frontend:
+    external: true
