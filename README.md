@@ -16,6 +16,9 @@ This configuration creates the following resources
 -  Network Security Group — Pangolin (oci-arm-2 only)
 -  Compute Resources (4 instances: 2 ARM + 2 AMD)
 -  Reserved Public IP
+-  OCI KMS default vault and software AES-256 key for the OpenBao Transit unsealer
+-  Private OCI Object Storage bucket `ricsanfre-backups` (Standard tier)
+-  Dedicated IAM user/group/customer secret key for restic S3-compatible backups
 
 ### Architecture Diagram
 
@@ -36,8 +39,8 @@ graph TB
                     subgraph Instances["Compute Instances (Ubuntu 24.04, 50 GB boot)"]
                         ARM1["🖥 oci-arm-1\nVM.Standard.A1.Flex\n2 oCPU / 12 GB"]
                         ARM2["🖥 oci-arm-2\nVM.Standard.A1.Flex\n2 oCPU / 12 GB"]
-                        AMD1["🖥 oci-amd-1\nVM.Standard.E2.1.Micro\n1 oCPU / 1 GB"]
-                        AMD2["🖥 oci-amd-2\nVM.Standard.E2.1.Micro\n1 oCPU / 1 GB"]
+                        AMD1["🖥 oci-amd-1\nVM.Standard.E2.1.Micro\n1 oCPU / 1 GB\nMatomo DB backup + restic"]
+                        AMD2["🖥 oci-amd-2\nVM.Standard.E2.1.Micro\n1 oCPU / 1 GB\nOpenBao unsealer + raft snapshot + restic"]
                     end
 
                     NSG["🛡 NSG: oci-arm-2-pangolin\n─────────────────\nIngress:\n  TCP 80  (HTTP)\n  UDP 51820 (Pangolin)\n  UDP 21820 (Pangolin clients)"]
@@ -45,7 +48,11 @@ graph TB
             end
 
             PIP["📌 Reserved Public IP\ntf-rt-public-reserved-ip"]
+            KMS["🔐 OCI KMS Vault (DEFAULT)\nopenbao-unseal-vault\nSoftware AES-256 key\nopenbao-unseal-key"]
+            BackupBucket["🪣 OCI Object Storage\nBucket: ricsanfre-backups (private)\nRestic repository path: restic/"]
         end
+
+        IAMBackup["👤 IAM: group/user restic-backup\nCustomer secret key\nBucket-scoped S3 access"]
     end
 
     Internet -->|"TCP 22 / TCP 443\nICMP"| SL
@@ -59,6 +66,10 @@ graph TB
     SL --> AMD2
     NSG --> ARM2
     PIP -.->|"manually assigned"| Compartment
+    AMD2 -->|"Instance Principals\nocikms seal"| KMS
+    AMD1 -->|"restic S3\nMatomo DB backups (05:00 UTC)"| BackupBucket
+    AMD2 -->|"restic S3\nOpenBao raft snapshots (05:00 UTC)"| BackupBucket
+    IAMBackup -.->|"S3 access policy"| BackupBucket
 ```
 
 > **NOTE:**
@@ -67,6 +78,11 @@ graph TB
 > - 2 AMD instances: 1 CPU/1GB RAM
 > - Up to 4 CPUs/24GB RAM used across ARM instances
 >   - 2 ARM instances with 2 CPUs /12 GB can be created
+>
+> Backup storage uses the Always Free OCI Object Storage allowance: 20 GB combined
+> Standard/Infrequent Access/Archive storage and 50,000 API requests per month in the
+> tenancy home region. The OCI KMS key uses the free software-protected key in a
+> `DEFAULT` vault.
 
 ### Procedure
 
@@ -368,6 +384,12 @@ docker run -it --network backend --rm mariadb mariadb -h db --user=matomo --pass
 
 #### MariaDB backup/restore
 
+The Matomo database is backed up automatically every day at 04:00 UTC by the
+`matomo-mariadb-backup.timer` systemd timer on `oci-amd-1`; backups are stored in
+`/var/backups/matomo`. See [Backups and Restore](#backups-and-restore).
+
+Manual dump/restore commands remain available for one-off work:
+
 To backup
 ```shell
 docker run -i --network backend --rm mariadb mariadb-dump -h db --user=matomo --password=<password> matomo > matomo-db-dump.sql
@@ -379,7 +401,174 @@ To restore
 docker run -i --network backend --rm mariadb mariadb -h db --user=matomo --password=<password> matomo < matomo-db-dump.sql
 ```
 
-### Traefik
+---
+
+## Backups and Restore
+
+Backups are generated locally on the OCI hosts and copied off-host to OCI Object
+Storage using restic (S3-compatible API). Always Free Object Storage includes **20 GB**
+combined Standard/Infrequent Access/Archive storage and **50,000 API requests per
+month**; the destination bucket must remain in the tenancy home region
+(`eu-frankfurt-1`).
+
+### Backup inventory and schedule
+
+| Data | Host | Local staging path | Local schedule | Restic schedule |
+|---|---|---|---|---|
+| Matomo MariaDB | `oci-amd-1` | `/var/backups/matomo` | Daily 04:00 UTC (`matomo-mariadb-backup.timer`) | Daily 05:00 UTC |
+| OpenBao unsealer raft snapshot | `oci-amd-2` | `/var/backups/openbao` | Daily 03:30 UTC (`openbao-raft-snapshot.timer`) | Daily 05:00 UTC |
+
+Local retention:
+
+- Matomo: keeps 10 days, minimum 5 newest archives
+- OpenBao: keeps 30 days, minimum 5 newest snapshots
+
+Restic uses one shared repository and one shared repository password across both
+hosts:
+
+```text
+s3:https://<namespace>.compat.objectstorage.eu-frankfurt-1.oraclecloud.com/ricsanfre-backups/restic
+```
+
+Restic keeps snapshots for 30 days (`restic_forget_keep_within: 30d`); the
+`restic-clean.timer` (check/forget/prune) runs weekly on Sundays at 06:00 UTC on
+`oci-amd-1` only to avoid concurrent prune/lock conflicts.
+
+Logs:
+
+- Matomo local backup: `/var/log/matomo-backup.log`
+- OpenBao local snapshot: `/var/log/openbao-backup.log`
+- Restic Matomo: `/var/log/restic-matomo.log`
+- Restic OpenBao: `/var/log/restic-openbao.log`
+
+### Prerequisites and Terraform
+
+Terraform creates the backup bucket, IAM identity, and customer secret key via
+`terraform/object_storage.tf`. After `tofu apply`, retrieve the sensitive output and
+store it securely (never in Git):
+
+```bash
+cd terraform
+source .env
+tofu output -json restic_s3_config > ~/.secrets/backups/oci-s3.json
+chmod 600 ~/.secrets/backups/oci-s3.json
+```
+
+The object contains `endpoint`, `bucket_name`, `namespace`, `region`,
+`access_key_id`, and `secret_access_key`.
+
+### Configure local backup jobs
+
+From the repository:
+
+```bash
+cd ansible
+make configure-matomo-backup     # installs matomo-mariadb-backup timer on oci-amd-1
+make configure-openbao-backup    # installs openbao-raft-snapshot timer on oci-amd-2
+```
+
+Prerequisites on the hosts:
+
+- Matomo: `/etc/matomo-backup/db.secret` (`root:root`, `0600`) containing
+  `MATOMO_DB_PASS=...`
+- OpenBao: `/etc/openbao-backup/token` (`root:root`, `0600`) containing the
+  `openbao-raft-snapshot` periodic token; policy and token creation are documented in
+  `docker-swarm/openbao/openbao-seal-oci.md`
+
+### Configure restic off-host backups
+
+Create a local root-only variables file (never commit it) with the OCI S3 values and a
+single restic repository password:
+
+```yaml
+# ~/.secrets/backups/restic-ansible-vars.yml (mode 0600)
+restic_s3_endpoint: "https://<namespace>.compat.objectstorage.eu-frankfurt-1.oraclecloud.com"
+restic_s3_bucket: "ricsanfre-backups"
+restic_s3_region: "eu-frankfurt-1"
+restic_s3_access_key_id: "<access-key>"
+restic_s3_secret_access_key: "<secret-key>"
+restic_backup_password: "<strong-random-restic-password>"
+```
+
+Apply the `ricsanfre.backup` role configuration:
+
+```bash
+cd ansible
+make configure-backup
+```
+
+This installs restic 0.20.0, configures `/etc/restic/restic.conf` (mode `0600`), initializes
+the shared repository, and enables:
+
+- `restic-backup.timer` on both `oci-amd-1` and `oci-amd-2` (daily 05:00 UTC)
+- `restic-clean.timer` on `oci-amd-1` only (weekly Sunday 06:00 UTC)
+
+Verify timers and run a manual backup:
+
+```bash
+cd ansible
+uv run ansible oci-amd-1 -b -m shell -a \
+  "systemctl list-timers 'restic-*' matomo-mariadb-backup.timer --no-pager; \
+   systemctl start restic-backup.service; \
+   tail -20 /var/log/restic-matomo.log"
+uv run ansible oci-amd-2 -b -m shell -a \
+  "systemctl list-timers 'restic-*' openbao-raft-snapshot.timer --no-pager; \
+   systemctl start restic-backup.service; \
+   tail -20 /var/log/restic-openbao.log"
+```
+
+### Restore from a laptop
+
+The repository pins restic through mise (`mise.toml`):
+
+```bash
+mise install
+mise exec -- restic version
+```
+
+Load the repository credentials from your secure copy of the backup variables using
+the helper script (it exports `RESTIC_REPOSITORY`, `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, and `RESTIC_PASSWORD`):
+
+```bash
+source scripts/restic-env.sh
+
+# Optional: override the default secret file location
+# RESTIC_SECRETS_FILE=/path/to/restic-ansible-vars.yml source scripts/restic-env.sh
+
+restic snapshots
+restic snapshots --host oci-amd-1
+restic snapshots --host oci-amd-2
+```
+
+The script reads `~/.secrets/backups/restic-ansible-vars.yml` by default. Never commit
+that file or the credentials it contains.
+
+Restore to a temporary directory:
+
+```bash
+# Matomo backup archives
+restic restore latest --host oci-amd-1 --target /tmp/restore-matomo
+
+# OpenBao raft snapshot
+restic restore latest --host oci-amd-2 --target /tmp/restore-openbao
+```
+
+The restic password alone is not sufficient: you also need the OCI S3 access key and
+secret. Keep the restic password, S3 credentials, OpenBao recovery shares, and
+break-glass credentials in a password/secret manager. Losing the restic password makes
+the repository unrecoverable.
+
+### OpenBao and OCI KMS considerations
+
+- The OpenBao raft snapshot contains the Transit key hierarchy and can only be restored
+  with the **same OCI KMS key** and a compatible OpenBao version; snapshots alone do not
+  bypass OCI KMS unavailability.
+- The OCI KMS key is software-protected in a `DEFAULT` vault: OCI does not allow
+  backing up software master keys, and automatic key rotation is not available in
+  default vaults. Protect against deletion (Terraform `prevent_destroy`, restricted
+  IAM), take pre-rotation snapshots if rotating manually, and retain old key versions.
+- Test restores periodically into a non-production environment.
 
 
 

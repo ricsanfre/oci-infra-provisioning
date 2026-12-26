@@ -1,0 +1,3 @@
+[tools]
+# Pin the restic CLI used for local backup inspection/restores.
+restic = "0.20.0"
