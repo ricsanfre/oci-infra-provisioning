@@ -943,6 +943,154 @@ for per-site `local-autounseal-<site>.hcl`.
 
 ---
 
+## Unsealer Outage and Recovery Runbooks
+
+The local OpenBao instances cannot decrypt their root keys without the OCI unsealer's
+Transit keys. Local recovery keys authorize root-token/rekey operations once a server
+is unsealed; they are **not** a fallback unseal mechanism. Keep the unsealer healthy,
+back up its raft data, and protect the OCI KMS key.
+
+### Runbook 1 — Unsealer service/container down or unhealthy
+
+1. **Do not restart or stop any currently running, unsealed local OpenBao.** It
+   continues serving existing requests while the unsealer is unavailable; token
+   renewal may fail, but it should be left running until the unsealer is restored.
+
+2. Check the unsealer from the Swarm manager:
+
+   ```bash
+   cd ansible
+   uv run ansible oci-amd-1 -b -m shell -a \
+     "docker stack ps openbao; docker service logs --tail 100 openbao_openbao 2>&1"
+   ```
+
+3. Check the unsealer container and seal status on `oci-amd-2`:
+
+   ```bash
+   ssh -i "$HOME/.ssh/id_rsa" ubuntu@oci-amd-2.oci.ricsanfre.com \
+     'CID=$(docker ps -q -f name=openbao_openbao); \
+      test -n "$CID" && docker exec "$CID" bao status'
+   ```
+
+   Look for `ocikms` plugin errors, Kubernetes/OCI KMS authorization errors, or
+   container restart loops. Verify the OCI KMS key is enabled, the dynamic group still
+   matches `oci-amd-2`'s instance OCID, and the IAM policy still targets that key.
+   `cd terraform && tofu plan` can show drift, but do not recreate the vault/key.
+
+4. Restart the service if the task is unhealthy:
+
+   ```bash
+   uv run ansible oci-amd-1 -b -m shell -a \
+     "docker service update --force openbao_openbao"
+   ```
+
+5. Once the unsealer is running and unsealed, verify a site token can encrypt/decrypt
+   through `https://bao-transit.ricsanfre.com`. Restart any local OpenBao that is
+   sealed or was restarted during the outage; it should auto-unseal. If a local token
+   expired while the unsealer was unavailable, replace it as described in Step 6
+   ("Token renewal and expiry") before restarting local OpenBao.
+
+### Runbook 2 — OCI KMS or IAM failure
+
+Symptoms include unsealer logs with `NotAuthorizedOrNotFound` or plugin startup
+failure. Check:
+
+- OCI Vault/key state: the key must remain enabled and not deleted; `prevent_destroy`
+  is set in Terraform.
+- Dynamic group `openbao-unsealer-dg` matches the exact current `oci-amd-2` instance
+  OCID (important after instance replacement).
+- Policy `openbao-unsealer-policy` still grants `use keys` in the compartment with
+  `where target.key.id = '<key OCID>'`.
+- IAM changes can take a short time to propagate.
+
+Restore the IAM permission/key state, then restart the unsealer and confirm it
+auto-unseals via `ocikms`. If the OCI KMS key has been permanently deleted/purged, the
+unsealer's raft data and all Transit keys are unrecoverable; restore from a raft
+snapshot if the KMS key is still usable, otherwise see Runbook 6.
+
+### Runbook 3 — DNS, Traefik, or network outage only
+
+Test the public path from the local network:
+
+```bash
+dig +short bao-transit.ricsanfre.com A
+curl -sS -m 10 -D - https://bao-transit.ricsanfre.com/v1/auth/token/renew-self \
+  -o /tmp/bao-route.txt
+echo | openssl s_client -connect bao-transit.ricsanfre.com:443 \
+  -servername bao-transit.ricsanfre.com 2>/dev/null \
+  | openssl x509 -noout -subject -issuer -dates
+```
+
+Check Traefik on `oci-amd-1`:
+
+```bash
+uv run ansible oci-amd-1 -b -m shell -a \
+  "docker stack ps traefik; docker service logs --tail 80 traefik_traefik 2>&1"
+```
+
+Restore DNS/Traefik/TLS. Local OpenBao that remained running does not need a restart;
+verify its token renewal resumes. Restart only local instances that are sealed and
+waiting for the unsealer.
+
+### Runbook 4 — Transit token expired or revoked
+
+Use the `admin` local login to create a replacement token for the affected site (see
+"Token renewal and expiry" in Step 6), update `VAULT_TRANSIT_SEAL_TOKEN` on the local
+host, and restart local OpenBao. If the old token is still active, revoke its accessor
+after switching. The existing Transit key on the unsealer does not need to be changed.
+
+### Runbook 5 — Unsealer raft volume lost or node replacement
+
+A raft snapshot contains the unsealer's encrypted data, including all Transit keys,
+but it can only be decrypted with the **same OCI KMS key** (same `key_id` and seal
+configuration) and requires a compatible OpenBao version.
+
+1. Prepare the replacement node/volume (or fresh volume on `oci-amd-2`) with the same
+   `openbao.hcl` seal configuration, plugin image/digest, and stack placement. If the
+   instance OCID changed, update the Terraform dynamic group matching rule and apply
+   IAM changes; wait for propagation.
+2. Start the OpenBao stack with an **empty** raft data volume. It comes up
+   uninitialized; initialize this temporary target using auto-unseal and keep its
+   temporary root token available for the restore operation. Do not overwrite your
+   original recovery-key backup.
+3. Copy the raft snapshot securely to the container host and into the container, then
+   restore it against the active node using its temporary root/admin token:
+
+   ```bash
+   docker cp /path/to/openbao-unsealer.snap "$CID":/openbao/logs/restore.snap
+   docker exec -e BAO_TOKEN="$TEMP_TARGET_ROOT_TOKEN" "$CID" \
+     sh -c 'BAO_MAX_RETRIES=0 BAO_DISABLE_REDIRECTS=true \
+            bao operator raft snapshot restore -force /openbao/logs/restore.snap'
+   ```
+
+   `-force` is for restoring a snapshot into an independently initialized target;
+   confirm the target uses the same OCI KMS key and seal config as the snapshot.
+
+4. After restore, verify the unsealer is unsealed and the old Transit keys are present.
+   Use the original site tokens to test encrypt/decrypt through the public HTTPS route.
+   Only after verification, restart/reconfigure local OpenBao instances as needed; they
+   should auto-unseal using the restored Transit keys.
+
+5. Store the restored recovery shares and original recovery-key backup safely. Test
+   the restore procedure in a non-production environment before relying on it.
+
+### Runbook 6 — Unrecoverable unsealer/Transit key loss
+
+If the raft data and all snapshots are lost, or the OCI KMS key used to wrap the
+unsealer is permanently deleted, the Transit keys cannot be recovered. The local
+OpenBao recovery shares do not contain the Transit key and cannot decrypt the local
+data. In that case:
+
+- Local OpenBao data is cryptographically unrecoverable; recreate the local instance.
+- Restore secrets from a separate application-level backup if available.
+- Provision a new Transit key/policy/token on the recreated unsealer and re-enroll the
+  local instance.
+
+Prevent this by taking regular raft snapshots, copying them off-host, protecting the
+OCI KMS key and IAM access, and periodically testing snapshot restore.
+
+---
+
 ## Optional: Self-Initialization Alternative
 
 For a fresh rebuild, OpenBao 2.7 supports declarative first-start initialization using
