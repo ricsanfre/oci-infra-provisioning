@@ -5,29 +5,38 @@
   gather_facts: false
 
   tasks:
-    - name: Check Matomo backup script and database secret exist
-      ansible.builtin.stat:
-        path: "{{ item }}"
+    - name: Create Matomo backup directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
       loop:
-        - /home/ubuntu/DOCKER/matomo/matomo_mariadb_backup.sh
-        - /home/ubuntu/DOCKER/matomo/.db.secret
-      register: matomo_backup_files
+        - path: /etc/matomo-backup
+          mode: "0700"
+        - path: /var/backups/matomo
+          mode: "0700"
 
-    - name: Fail if Matomo backup prerequisites are missing
+    - name: Check Matomo database secret exists
+      ansible.builtin.stat:
+        path: /etc/matomo-backup/db.secret
+      register: matomo_db_secret
+
+    - name: Fail if Matomo database secret is missing
       ansible.builtin.assert:
         that:
-          - item.stat.exists
-        fail_msg: "Missing Matomo backup prerequisite: {{ item.item }}"
-      loop: "{{ matomo_backup_files.results }}"
-      loop_control:
-        label: "{{ item.item }}"
+          - matomo_db_secret.stat.exists
+        fail_msg: >-
+          Create /etc/matomo-backup/db.secret (root-owned, mode 0600) with the
+          MATOMO_DB_PASS=... value before configuring Matomo backups.
 
-    - name: Ensure Matomo backup output directory exists
-      ansible.builtin.file:
-        path: /home/ubuntu/DOCKER/matomo/backup
-        state: directory
-        owner: ubuntu
-        group: ubuntu
+    - name: Install Matomo backup script
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../docker-swarm/matomo/matomo_mariadb_backup.sh"
+        dest: /usr/local/sbin/matomo-mariadb-backup.sh
+        owner: root
+        group: root
         mode: "0750"
 
     - name: Install Matomo backup systemd units
