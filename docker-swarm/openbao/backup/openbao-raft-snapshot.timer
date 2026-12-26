@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily OpenBao Transit unsealer raft snapshot backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=openbao-raft-snapshot.service
+
+[Install]
+WantedBy=timers.target

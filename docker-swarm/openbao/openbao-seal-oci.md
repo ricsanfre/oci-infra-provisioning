@@ -689,6 +689,42 @@ ssh -i "$HOME/.ssh/id_rsa" -o StrictHostKeyChecking=no \
        token_policies=\"breakglass-initiator\" token_ttl=30m token_max_ttl=2h'"
 ```
 
+### Create the raft snapshot backup policy and token
+
+The scheduled backup script uses a dedicated periodic token that can only read raft
+snapshots. It renews itself on each run. Create the policy and token while the root
+token is still active:
+
+```bash
+cat > "$SECRETS_DIR/openbao-raft-snapshot.hcl" <<'EOF'
+path "sys/storage/raft/snapshot" {
+  capabilities = ["read"]
+}
+EOF
+chmod 600 "$SECRETS_DIR/openbao-raft-snapshot.hcl"
+
+SNAPSHOT_POLICY_B64=$(base64 -w0 "$SECRETS_DIR/openbao-raft-snapshot.hcl")
+printf '%s\n' "$ROOT" | \
+ssh -i "$HOME/.ssh/id_rsa" -o StrictHostKeyChecking=no \
+  ubuntu@oci-amd-2.oci.ricsanfre.com \
+  "read -r BAO_ROOT; CID=\$(docker ps -q -f name=openbao_openbao); \
+   echo $SNAPSHOT_POLICY_B64 | base64 -d | \
+     docker exec -i -e BAO_TOKEN=\$BAO_ROOT \$CID sh -c 'cat > /tmp/openbao-raft-snapshot.hcl'; \
+   docker exec -e BAO_TOKEN=\$BAO_ROOT \$CID sh -c '\
+     bao policy write openbao-raft-snapshot /tmp/openbao-raft-snapshot.hcl && \
+     bao token create -format=json \
+       -policy=openbao-raft-snapshot -period=720h -orphan \
+       -display-name=openbao-raft-snapshot-backup'" \
+  > "$SECRETS_DIR/openbao-raft-snapshot-token.json"
+chmod 600 "$SECRETS_DIR/openbao-raft-snapshot-token.json"
+jq -e '.auth.client_token | length > 0' \
+  "$SECRETS_DIR/openbao-raft-snapshot-token.json" >/dev/null
+jq -r '.auth.client_token' \
+  "$SECRETS_DIR/openbao-raft-snapshot-token.json" \
+  > "$SECRETS_DIR/openbao-raft-snapshot-token.txt"
+chmod 600 "$SECRETS_DIR/openbao-raft-snapshot-token.txt"
+```
+
 ### Verify audit, admin/break-glass separation, and public site access
 
 Check audit devices and log file:
@@ -761,6 +797,7 @@ ssh -i "$HOME/.ssh/id_rsa" -o StrictHostKeyChecking=no \
   "read -r BAO_ROOT; CID=\$(docker ps -q -f name=openbao_openbao); \
    docker exec -e BAO_TOKEN=\$BAO_ROOT \$CID bao token revoke -self; \
    docker exec \$CID rm -f /tmp/local-autounseal-*.hcl \
+     /tmp/openbao-raft-snapshot.hcl \
      /tmp/openbao-transit-admin.hcl /tmp/breakglass-initiator.hcl"
 
 jq 'del(.root_token)' "$SECRETS_DIR/openbao-unsealer-init.json" \
@@ -816,6 +853,7 @@ Move these files from `$SECRETS_DIR` to a password/secret manager:
 ```text
 openbao-unsealer-recovery.json        # 5 recovery shares, threshold 3
 openbao-transit-token-<site>.txt/.json
+openbao-raft-snapshot-token.txt/.json
 openbao-admin-credentials.txt
 openbao-breakglass-credentials.txt
 ```
@@ -824,18 +862,71 @@ Policy HCL files are not secrets and may stay with the repository/backup:
 
 ```text
 local-autounseal-<site>.hcl
+openbao-raft-snapshot.hcl
 openbao-transit-admin.hcl
 breakglass-initiator.hcl
 ```
 
-Snapshot the unsealer raft data and test restore:
+### Automated raft snapshots
+
+The repository includes `docker-swarm/openbao/openbao_raft_snapshot.sh`, systemd
+service/timer files under `docker-swarm/openbao/backup/`, and the Ansible playbook
+`ansible/configure-openbao-backup.yml`. The timer runs daily at 03:30 (with a random
+delay and `Persistent=true`), renews its periodic token, writes snapshots to
+`/var/backups/openbao`, and retains 30 days while always keeping at least 5 newest
+snapshots.
+
+Install the snapshot token on `oci-amd-2` (root-only file):
+
+```bash
+ssh -i "$HOME/.ssh/id_rsa" ubuntu@oci-amd-2.oci.ricsanfre.com \
+  'sudo install -d -m 0700 -o root -g root /etc/openbao-backup && \
+   sudo sh -c "umask 077; cat > /etc/openbao-backup/token"' \
+  < "$SECRETS_DIR/openbao-raft-snapshot-token.txt"
+```
+
+Install the script, systemd timer, and enable it:
+
+```bash
+cd ansible
+make configure-openbao-backup
+uv run ansible oci-amd-2 -b -m shell -a \
+  "systemctl list-timers openbao-raft-snapshot.timer --no-pager"
+```
+
+Run one snapshot immediately and verify:
+
+```bash
+uv run ansible oci-amd-2 -b -m shell -a \
+  "systemctl start openbao-raft-snapshot.service && \
+   ls -lh /var/backups/openbao && tail -20 /var/log/openbao-backup.log"
+```
+
+Optional settings can be placed in `/etc/openbao-backup/openbao-backup.env` (root-only
+environment file read by the service), for example:
+
+```bash
+OPENBAO_BACKUP_DIR=/var/backups/openbao
+OPENBAO_BACKUP_RETENTION_DAYS=30
+OPENBAO_BACKUP_MIN_BACKUPS=5
+# Optional off-host copy hook; SNAPSHOT_FILE is exported:
+# OPENBAO_BACKUP_SYNC_CMD='scp "$SNAPSHOT_FILE" backup-host:/backups/openbao/'
+```
+
+Copy snapshots off-host and verify restore in a test environment. The unsealer raft
+snapshot contains the Transit key hierarchy and requires the same OCI KMS key and
+OpenBao version to restore. If the periodic snapshot token is not renewed for longer
+than 720h (for example, the timer is disabled for a month), create a replacement token
+using the admin/break-glass procedure and update `/etc/openbao-backup/token`.
+
+Manual snapshot fallback (requires a suitable token or temporary root session):
 
 ```bash
 ssh -i "$HOME/.ssh/id_rsa" ubuntu@oci-amd-2.oci.ricsanfre.com \
   'CID=$(docker ps -q -f name=openbao_openbao); \
-   docker exec "$CID" bao operator raft snapshot save \
+   docker exec -e BAO_TOKEN "$CID" bao operator raft snapshot save \
      /openbao/logs/snapshot-$(date +%F).snap'
-# Copy the snapshot off-host securely and verify restore in a test environment.
+# docker cp the snapshot out and verify restore in a test environment.
 ```
 
 Ongoing controls:
@@ -940,6 +1031,154 @@ Transit keys, and the `admin` user cannot generate root.
 
 See Step 7 for `openbao-transit-admin.hcl` and `breakglass-initiator.hcl`, and Step 6
 for per-site `local-autounseal-<site>.hcl`.
+
+---
+
+## Unsealer Outage and Recovery Runbooks
+
+The local OpenBao instances cannot decrypt their root keys without the OCI unsealer's
+Transit keys. Local recovery keys authorize root-token/rekey operations once a server
+is unsealed; they are **not** a fallback unseal mechanism. Keep the unsealer healthy,
+back up its raft data, and protect the OCI KMS key.
+
+### Runbook 1 — Unsealer service/container down or unhealthy
+
+1. **Do not restart or stop any currently running, unsealed local OpenBao.** It
+   continues serving existing requests while the unsealer is unavailable; token
+   renewal may fail, but it should be left running until the unsealer is restored.
+
+2. Check the unsealer from the Swarm manager:
+
+   ```bash
+   cd ansible
+   uv run ansible oci-amd-1 -b -m shell -a \
+     "docker stack ps openbao; docker service logs --tail 100 openbao_openbao 2>&1"
+   ```
+
+3. Check the unsealer container and seal status on `oci-amd-2`:
+
+   ```bash
+   ssh -i "$HOME/.ssh/id_rsa" ubuntu@oci-amd-2.oci.ricsanfre.com \
+     'CID=$(docker ps -q -f name=openbao_openbao); \
+      test -n "$CID" && docker exec "$CID" bao status'
+   ```
+
+   Look for `ocikms` plugin errors, Kubernetes/OCI KMS authorization errors, or
+   container restart loops. Verify the OCI KMS key is enabled, the dynamic group still
+   matches `oci-amd-2`'s instance OCID, and the IAM policy still targets that key.
+   `cd terraform && tofu plan` can show drift, but do not recreate the vault/key.
+
+4. Restart the service if the task is unhealthy:
+
+   ```bash
+   uv run ansible oci-amd-1 -b -m shell -a \
+     "docker service update --force openbao_openbao"
+   ```
+
+5. Once the unsealer is running and unsealed, verify a site token can encrypt/decrypt
+   through `https://bao-transit.ricsanfre.com`. Restart any local OpenBao that is
+   sealed or was restarted during the outage; it should auto-unseal. If a local token
+   expired while the unsealer was unavailable, replace it as described in Step 6
+   ("Token renewal and expiry") before restarting local OpenBao.
+
+### Runbook 2 — OCI KMS or IAM failure
+
+Symptoms include unsealer logs with `NotAuthorizedOrNotFound` or plugin startup
+failure. Check:
+
+- OCI Vault/key state: the key must remain enabled and not deleted; `prevent_destroy`
+  is set in Terraform.
+- Dynamic group `openbao-unsealer-dg` matches the exact current `oci-amd-2` instance
+  OCID (important after instance replacement).
+- Policy `openbao-unsealer-policy` still grants `use keys` in the compartment with
+  `where target.key.id = '<key OCID>'`.
+- IAM changes can take a short time to propagate.
+
+Restore the IAM permission/key state, then restart the unsealer and confirm it
+auto-unseals via `ocikms`. If the OCI KMS key has been permanently deleted/purged, the
+unsealer's raft data and all Transit keys are unrecoverable; restore from a raft
+snapshot if the KMS key is still usable, otherwise see Runbook 6.
+
+### Runbook 3 — DNS, Traefik, or network outage only
+
+Test the public path from the local network:
+
+```bash
+dig +short bao-transit.ricsanfre.com A
+curl -sS -m 10 -D - https://bao-transit.ricsanfre.com/v1/auth/token/renew-self \
+  -o /tmp/bao-route.txt
+echo | openssl s_client -connect bao-transit.ricsanfre.com:443 \
+  -servername bao-transit.ricsanfre.com 2>/dev/null \
+  | openssl x509 -noout -subject -issuer -dates
+```
+
+Check Traefik on `oci-amd-1`:
+
+```bash
+uv run ansible oci-amd-1 -b -m shell -a \
+  "docker stack ps traefik; docker service logs --tail 80 traefik_traefik 2>&1"
+```
+
+Restore DNS/Traefik/TLS. Local OpenBao that remained running does not need a restart;
+verify its token renewal resumes. Restart only local instances that are sealed and
+waiting for the unsealer.
+
+### Runbook 4 — Transit token expired or revoked
+
+Use the `admin` local login to create a replacement token for the affected site (see
+"Token renewal and expiry" in Step 6), update `VAULT_TRANSIT_SEAL_TOKEN` on the local
+host, and restart local OpenBao. If the old token is still active, revoke its accessor
+after switching. The existing Transit key on the unsealer does not need to be changed.
+
+### Runbook 5 — Unsealer raft volume lost or node replacement
+
+A raft snapshot contains the unsealer's encrypted data, including all Transit keys,
+but it can only be decrypted with the **same OCI KMS key** (same `key_id` and seal
+configuration) and requires a compatible OpenBao version.
+
+1. Prepare the replacement node/volume (or fresh volume on `oci-amd-2`) with the same
+   `openbao.hcl` seal configuration, plugin image/digest, and stack placement. If the
+   instance OCID changed, update the Terraform dynamic group matching rule and apply
+   IAM changes; wait for propagation.
+2. Start the OpenBao stack with an **empty** raft data volume. It comes up
+   uninitialized; initialize this temporary target using auto-unseal and keep its
+   temporary root token available for the restore operation. Do not overwrite your
+   original recovery-key backup.
+3. Copy the raft snapshot securely to the container host and into the container, then
+   restore it against the active node using its temporary root/admin token:
+
+   ```bash
+   docker cp /path/to/openbao-unsealer.snap "$CID":/openbao/logs/restore.snap
+   docker exec -e BAO_TOKEN="$TEMP_TARGET_ROOT_TOKEN" "$CID" \
+     sh -c 'BAO_MAX_RETRIES=0 BAO_DISABLE_REDIRECTS=true \
+            bao operator raft snapshot restore -force /openbao/logs/restore.snap'
+   ```
+
+   `-force` is for restoring a snapshot into an independently initialized target;
+   confirm the target uses the same OCI KMS key and seal config as the snapshot.
+
+4. After restore, verify the unsealer is unsealed and the old Transit keys are present.
+   Use the original site tokens to test encrypt/decrypt through the public HTTPS route.
+   Only after verification, restart/reconfigure local OpenBao instances as needed; they
+   should auto-unseal using the restored Transit keys.
+
+5. Store the restored recovery shares and original recovery-key backup safely. Test
+   the restore procedure in a non-production environment before relying on it.
+
+### Runbook 6 — Unrecoverable unsealer/Transit key loss
+
+If the raft data and all snapshots are lost, or the OCI KMS key used to wrap the
+unsealer is permanently deleted, the Transit keys cannot be recovered. The local
+OpenBao recovery shares do not contain the Transit key and cannot decrypt the local
+data. In that case:
+
+- Local OpenBao data is cryptographically unrecoverable; recreate the local instance.
+- Restore secrets from a separate application-level backup if available.
+- Provision a new Transit key/policy/token on the recreated unsealer and re-enroll the
+  local instance.
+
+Prevent this by taking regular raft snapshots, copying them off-host, protecting the
+OCI KMS key and IAM access, and periodically testing snapshot restore.
 
 ---
 
@@ -1147,7 +1386,8 @@ self-init/unseal/audit. Then:
    Store the returned shares offline. (With no existing shares, the authenticated
    init returns new shares immediately; later rotations require existing shares.)
 2. Create per-site periodic tokens with the `admin` login (same token creation command
-   as Step 6; no initial root token exists to revoke).
+   as Step 6; no initial root token exists to revoke). Also create the
+   `openbao-raft-snapshot` policy/token from Step 7 for scheduled backups.
 3. Verify audit/admin/break-glass/site access and configure local OpenBao instances as
    in Steps 7–8.
 

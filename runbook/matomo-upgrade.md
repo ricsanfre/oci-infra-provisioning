@@ -30,6 +30,7 @@ Set these values for the upgrade:
 NEW_VERSION=6.0.1          # from the Renovate PR / compose.yaml
 OLD_VERSION=5.5.2          # currently running version
 MATOMO_NODE=ubuntu@oci-arm-1.oci.ricsanfre.com
+BACKUP_NODE=ubuntu@oci-amd-1.oci.ricsanfre.com
 ```
 
 ## 1. Review the Renovate PR
@@ -61,24 +62,28 @@ MATOMO_NODE=ubuntu@oci-arm-1.oci.ricsanfre.com
 
 ### Database
 
-Run the backup script from a node with access to the `backend` overlay
-network (for example `oci-arm-1` or `oci-amd-1`), from the
-`docker-swarm/matomo/` directory containing the real `.db.secret`:
+The backup is scheduled by `matomo-mariadb-backup.timer` (installed by
+`make configure-matomo-backup`) on `oci-amd-1` at 04:00 UTC with a random
+delay. It runs `/usr/local/sbin/matomo-mariadb-backup.sh` as root with
+`UMask=0077`, reading the database password from
+`/etc/matomo-backup/db.secret` and writing archives to `/var/backups/matomo`.
+
+Run a backup manually before an upgrade or restore test:
 
 ```shell
-cd docker-swarm/matomo
-mkdir -p backup
-bash matomo_mariadb_backup.sh
-ls -lh backup/
-cat backup.log
+ssh "$BACKUP_NODE" \
+  'sudo systemctl start matomo-mariadb-backup.service && \
+   sudo ls -lh /var/backups/matomo && \
+   sudo tail -20 /var/log/matomo-backup.log'
 ```
 
 Verify the dump is complete and copy the archive off the node where it was
 created:
 
 ```shell
-tar xOzf "$(ls -t backup/matomo-mariadb-database-*.sql.tar.gz | head -1)" \
-  matomo-db-dump.sql | tail -n 3
+ssh "$BACKUP_NODE" \
+  'sudo tar xOzf "$(sudo ls -t /var/backups/matomo/matomo-mariadb-database-*.sql.tar.gz | head -1)" \
+     matomo-db-dump.sql | tail -n 3'
 ```
 
 Expected last line: `-- Dump completed on ...`.

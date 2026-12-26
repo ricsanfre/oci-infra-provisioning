@@ -1,0 +1,56 @@
+---
+- name: Configure OpenBao unsealer raft snapshot backups
+  hosts: oci-amd-2
+  become: true
+  gather_facts: false
+
+  vars:
+    openbao_backup_dir: /var/backups/openbao
+    openbao_backup_config_dir: /etc/openbao-backup
+
+  tasks:
+    - name: Create backup directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - path: "{{ openbao_backup_dir }}"
+          mode: "0700"
+        - path: "{{ openbao_backup_config_dir }}"
+          mode: "0700"
+
+    - name: Install raft snapshot script
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../docker-swarm/openbao/openbao_raft_snapshot.sh"
+        dest: /usr/local/sbin/openbao-raft-snapshot.sh
+        owner: root
+        group: root
+        mode: "0750"
+
+    - name: Install systemd service and timer
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../docker-swarm/openbao/backup/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - openbao-raft-snapshot.service
+        - openbao-raft-snapshot.timer
+      notify: Reload systemd
+
+    - name: Enable and start raft snapshot timer
+      ansible.builtin.systemd:
+        name: openbao-raft-snapshot.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+...
