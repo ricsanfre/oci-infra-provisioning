@@ -39,8 +39,8 @@ graph TB
                     subgraph Instances["Compute Instances (Ubuntu 24.04, 50 GB boot)"]
                         ARM1["🖥 oci-arm-1\nVM.Standard.A1.Flex\n2 oCPU / 12 GB"]
                         ARM2["🖥 oci-arm-2\nVM.Standard.A1.Flex\n2 oCPU / 12 GB"]
-                        AMD1["🖥 oci-amd-1\nVM.Standard.E2.1.Micro\n1 oCPU / 1 GB"]
-                        AMD2["🖥 oci-amd-2\nVM.Standard.E2.1.Micro\n1 oCPU / 1 GB"]
+                        AMD1["🖥 oci-amd-1\nVM.Standard.E2.1.Micro\n1 oCPU / 1 GB\nMatomo DB backup + restic"]
+                        AMD2["🖥 oci-amd-2\nVM.Standard.E2.1.Micro\n1 oCPU / 1 GB\nOpenBao unsealer + raft snapshot + restic"]
                     end
 
                     NSG["🛡 NSG: oci-arm-2-pangolin\n─────────────────\nIngress:\n  TCP 80  (HTTP)\n  UDP 51820 (Pangolin)\n  UDP 21820 (Pangolin clients)"]
@@ -48,7 +48,11 @@ graph TB
             end
 
             PIP["📌 Reserved Public IP\ntf-rt-public-reserved-ip"]
+            KMS["🔐 OCI KMS Vault (DEFAULT)\nopenbao-unseal-vault\nSoftware AES-256 key\nopenbao-unseal-key"]
+            BackupBucket["🪣 OCI Object Storage\nBucket: ricsanfre-backups (private)\nRestic repository path: restic/"]
         end
+
+        IAMBackup["👤 IAM: group/user restic-backup\nCustomer secret key\nBucket-scoped S3 access"]
     end
 
     Internet -->|"TCP 22 / TCP 443\nICMP"| SL
@@ -62,6 +66,10 @@ graph TB
     SL --> AMD2
     NSG --> ARM2
     PIP -.->|"manually assigned"| Compartment
+    AMD2 -->|"Instance Principals\nocikms seal"| KMS
+    AMD1 -->|"restic S3\nMatomo DB backups (05:00 UTC)"| BackupBucket
+    AMD2 -->|"restic S3\nOpenBao raft snapshots (05:00 UTC)"| BackupBucket
+    IAMBackup -.->|"S3 access policy"| BackupBucket
 ```
 
 > **NOTE:**
@@ -70,6 +78,11 @@ graph TB
 > - 2 AMD instances: 1 CPU/1GB RAM
 > - Up to 4 CPUs/24GB RAM used across ARM instances
 >   - 2 ARM instances with 2 CPUs /12 GB can be created
+>
+> Backup storage uses the Always Free OCI Object Storage allowance: 20 GB combined
+> Standard/Infrequent Access/Archive storage and 50,000 API requests per month in the
+> tenancy home region. The OCI KMS key uses the free software-protected key in a
+> `DEFAULT` vault.
 
 ### Procedure
 
