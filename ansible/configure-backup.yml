@@ -1,0 +1,73 @@
+---
+- name: Configure restic backups for Matomo on oci-amd-1
+  hosts: oci-amd-1
+  become: true
+  gather_facts: true
+
+  vars:
+    restic_version: "0.20.0"
+    restic_repository: "s3:{{ restic_s3_endpoint }}/{{ restic_s3_bucket }}/restic"
+    restic_password: "{{ restic_backup_password }}"
+    restic_environment:
+      - name: AWS_ACCESS_KEY_ID
+        value: "{{ restic_s3_access_key_id }}"
+      - name: AWS_SECRET_ACCESS_KEY
+        value: "{{ restic_s3_secret_access_key }}"
+      - name: AWS_DEFAULT_REGION
+        value: "{{ restic_s3_region }}"
+    restic_log: /var/log/restic-matomo.log
+    restic_backups_dirs:
+      - path: /var/backups/matomo
+    restic_clean_service: true
+    restic_forget_keep_within: 30d
+    restic_backup_systemd_timer_on_calender: "*-*-* 05:00:00"
+    restic_backup_systemd_timer_randomized_delay_sec: "15m"
+    restic_clean_systemd_timer_on_calender: "Sun *-*-* 06:00:00"
+    restic_clean_systemd_timer_randomized_delay_sec: "15m"
+
+  roles:
+    - role: ricsanfre.backup
+
+  post_tasks:
+    - name: Restrict restic configuration permissions on oci-amd-1
+      ansible.builtin.file:
+        path: /etc/restic/restic.conf
+        owner: root
+        group: root
+        mode: "0600"
+
+- name: Configure restic backups for OpenBao on oci-amd-2
+  hosts: oci-amd-2
+  become: true
+  gather_facts: true
+
+  vars:
+    restic_version: "0.20.0"
+    restic_repository: "s3:{{ restic_s3_endpoint }}/{{ restic_s3_bucket }}/restic"
+    restic_password: "{{ restic_backup_password }}"
+    restic_environment:
+      - name: AWS_ACCESS_KEY_ID
+        value: "{{ restic_s3_access_key_id }}"
+      - name: AWS_SECRET_ACCESS_KEY
+        value: "{{ restic_s3_secret_access_key }}"
+      - name: AWS_DEFAULT_REGION
+        value: "{{ restic_s3_region }}"
+    restic_log: /var/log/restic-openbao.log
+    restic_backups_dirs:
+      - path: /var/backups/openbao
+    restic_clean_service: false
+    restic_forget_keep_within: 30d
+    restic_backup_systemd_timer_on_calender: "*-*-* 05:00:00"
+    restic_backup_systemd_timer_randomized_delay_sec: "15m"
+
+  roles:
+    - role: ricsanfre.backup
+
+  post_tasks:
+    - name: Restrict restic configuration permissions on oci-amd-2
+      ansible.builtin.file:
+        path: /etc/restic/restic.conf
+        owner: root
+        group: root
+        mode: "0600"
+...
