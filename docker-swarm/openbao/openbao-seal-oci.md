@@ -689,6 +689,42 @@ ssh -i "$HOME/.ssh/id_rsa" -o StrictHostKeyChecking=no \
        token_policies=\"breakglass-initiator\" token_ttl=30m token_max_ttl=2h'"
 ```
 
+### Create the raft snapshot backup policy and token
+
+The scheduled backup script uses a dedicated periodic token that can only read raft
+snapshots. It renews itself on each run. Create the policy and token while the root
+token is still active:
+
+```bash
+cat > "$SECRETS_DIR/openbao-raft-snapshot.hcl" <<'EOF'
+path "sys/storage/raft/snapshot" {
+  capabilities = ["read"]
+}
+EOF
+chmod 600 "$SECRETS_DIR/openbao-raft-snapshot.hcl"
+
+SNAPSHOT_POLICY_B64=$(base64 -w0 "$SECRETS_DIR/openbao-raft-snapshot.hcl")
+printf '%s\n' "$ROOT" | \
+ssh -i "$HOME/.ssh/id_rsa" -o StrictHostKeyChecking=no \
+  ubuntu@oci-amd-2.oci.ricsanfre.com \
+  "read -r BAO_ROOT; CID=\$(docker ps -q -f name=openbao_openbao); \
+   echo $SNAPSHOT_POLICY_B64 | base64 -d | \
+     docker exec -i -e BAO_TOKEN=\$BAO_ROOT \$CID sh -c 'cat > /tmp/openbao-raft-snapshot.hcl'; \
+   docker exec -e BAO_TOKEN=\$BAO_ROOT \$CID sh -c '\
+     bao policy write openbao-raft-snapshot /tmp/openbao-raft-snapshot.hcl && \
+     bao token create -format=json \
+       -policy=openbao-raft-snapshot -period=720h -orphan \
+       -display-name=openbao-raft-snapshot-backup'" \
+  > "$SECRETS_DIR/openbao-raft-snapshot-token.json"
+chmod 600 "$SECRETS_DIR/openbao-raft-snapshot-token.json"
+jq -e '.auth.client_token | length > 0' \
+  "$SECRETS_DIR/openbao-raft-snapshot-token.json" >/dev/null
+jq -r '.auth.client_token' \
+  "$SECRETS_DIR/openbao-raft-snapshot-token.json" \
+  > "$SECRETS_DIR/openbao-raft-snapshot-token.txt"
+chmod 600 "$SECRETS_DIR/openbao-raft-snapshot-token.txt"
+```
+
 ### Verify audit, admin/break-glass separation, and public site access
 
 Check audit devices and log file:
@@ -761,6 +797,7 @@ ssh -i "$HOME/.ssh/id_rsa" -o StrictHostKeyChecking=no \
   "read -r BAO_ROOT; CID=\$(docker ps -q -f name=openbao_openbao); \
    docker exec -e BAO_TOKEN=\$BAO_ROOT \$CID bao token revoke -self; \
    docker exec \$CID rm -f /tmp/local-autounseal-*.hcl \
+     /tmp/openbao-raft-snapshot.hcl \
      /tmp/openbao-transit-admin.hcl /tmp/breakglass-initiator.hcl"
 
 jq 'del(.root_token)' "$SECRETS_DIR/openbao-unsealer-init.json" \
@@ -816,6 +853,7 @@ Move these files from `$SECRETS_DIR` to a password/secret manager:
 ```text
 openbao-unsealer-recovery.json        # 5 recovery shares, threshold 3
 openbao-transit-token-<site>.txt/.json
+openbao-raft-snapshot-token.txt/.json
 openbao-admin-credentials.txt
 openbao-breakglass-credentials.txt
 ```
@@ -824,18 +862,71 @@ Policy HCL files are not secrets and may stay with the repository/backup:
 
 ```text
 local-autounseal-<site>.hcl
+openbao-raft-snapshot.hcl
 openbao-transit-admin.hcl
 breakglass-initiator.hcl
 ```
 
-Snapshot the unsealer raft data and test restore:
+### Automated raft snapshots
+
+The repository includes `docker-swarm/openbao/openbao_raft_snapshot.sh`, systemd
+service/timer files under `docker-swarm/openbao/backup/`, and the Ansible playbook
+`ansible/configure-openbao-backup.yml`. The timer runs daily at 03:30 (with a random
+delay and `Persistent=true`), renews its periodic token, writes snapshots to
+`/var/backups/openbao`, and retains 30 days while always keeping at least 5 newest
+snapshots.
+
+Install the snapshot token on `oci-amd-2` (root-only file):
+
+```bash
+ssh -i "$HOME/.ssh/id_rsa" ubuntu@oci-amd-2.oci.ricsanfre.com \
+  'sudo install -d -m 0700 -o root -g root /etc/openbao-backup && \
+   sudo sh -c "umask 077; cat > /etc/openbao-backup/token"' \
+  < "$SECRETS_DIR/openbao-raft-snapshot-token.txt"
+```
+
+Install the script, systemd timer, and enable it:
+
+```bash
+cd ansible
+make configure-openbao-backup
+uv run ansible oci-amd-2 -b -m shell -a \
+  "systemctl list-timers openbao-raft-snapshot.timer --no-pager"
+```
+
+Run one snapshot immediately and verify:
+
+```bash
+uv run ansible oci-amd-2 -b -m shell -a \
+  "systemctl start openbao-raft-snapshot.service && \
+   ls -lh /var/backups/openbao && tail -20 /var/log/openbao-backup.log"
+```
+
+Optional settings can be placed in `/etc/openbao-backup/openbao-backup.env` (root-only
+environment file read by the service), for example:
+
+```bash
+OPENBAO_BACKUP_DIR=/var/backups/openbao
+OPENBAO_BACKUP_RETENTION_DAYS=30
+OPENBAO_BACKUP_MIN_BACKUPS=5
+# Optional off-host copy hook; SNAPSHOT_FILE is exported:
+# OPENBAO_BACKUP_SYNC_CMD='scp "$SNAPSHOT_FILE" backup-host:/backups/openbao/'
+```
+
+Copy snapshots off-host and verify restore in a test environment. The unsealer raft
+snapshot contains the Transit key hierarchy and requires the same OCI KMS key and
+OpenBao version to restore. If the periodic snapshot token is not renewed for longer
+than 720h (for example, the timer is disabled for a month), create a replacement token
+using the admin/break-glass procedure and update `/etc/openbao-backup/token`.
+
+Manual snapshot fallback (requires a suitable token or temporary root session):
 
 ```bash
 ssh -i "$HOME/.ssh/id_rsa" ubuntu@oci-amd-2.oci.ricsanfre.com \
   'CID=$(docker ps -q -f name=openbao_openbao); \
-   docker exec "$CID" bao operator raft snapshot save \
+   docker exec -e BAO_TOKEN "$CID" bao operator raft snapshot save \
      /openbao/logs/snapshot-$(date +%F).snap'
-# Copy the snapshot off-host securely and verify restore in a test environment.
+# docker cp the snapshot out and verify restore in a test environment.
 ```
 
 Ongoing controls:
@@ -1295,7 +1386,8 @@ self-init/unseal/audit. Then:
    Store the returned shares offline. (With no existing shares, the authenticated
    init returns new shares immediately; later rotations require existing shares.)
 2. Create per-site periodic tokens with the `admin` login (same token creation command
-   as Step 6; no initial root token exists to revoke).
+   as Step 6; no initial root token exists to revoke). Also create the
+   `openbao-raft-snapshot` policy/token from Step 7 for scheduled backups.
 3. Verify audit/admin/break-glass/site access and configure local OpenBao instances as
    in Steps 7–8.
 

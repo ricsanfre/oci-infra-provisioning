@@ -1,4 +1,4 @@
-.PHONY: default os-upgrade init-virtualenv init-ansible configure-docker configure-iptables
+.PHONY: default os-upgrade init-virtualenv init-ansible configure-docker configure-iptables configure-openbao-backup
 
 init: init-ansible
 
@@ -16,3 +16,6 @@ configure-iptables:
 
 configure-docker:
 	uv run ansible-playbook configure_docker.yml
+
+configure-openbao-backup:
+	uv run ansible-playbook configure-openbao-backup.yml
