@@ -23,6 +23,18 @@ variable "tenancy_ocid" {
   description = "Tenancy OCID where resources will be created"
 }
 
+variable "oci_region" {
+  type        = string
+  description = "OCI home region for resources and Object Storage backups"
+  default     = "eu-frankfurt-1"
+}
+
+variable "backup_bucket_name" {
+  type        = string
+  description = "Object Storage bucket name for restic backups"
+  default     = "ricsanfre-backups"
+}
+
 variable "additional_tags" {
   type        = map(string)
   description = "Additional tags to be added to all resources"
