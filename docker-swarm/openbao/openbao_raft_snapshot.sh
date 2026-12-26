@@ -69,7 +69,7 @@ log "Starting OpenBao raft snapshot from container $CID"
 # Renew the periodic backup token before taking the snapshot. The token's
 # default policy allows auth/token/renew-self; failure to renew is logged but
 # snapshot save will still fail if the token has already expired.
-if ! docker exec -e BAO_TOKEN "$CID" bao token renew -self >/dev/null 2>&1; then
+if ! docker exec -e BAO_TOKEN "$CID" bao token renew >/dev/null 2>&1; then
   log "WARN: Could not renew the OpenBao backup token; continuing with snapshot attempt"
 fi
 
