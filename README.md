@@ -526,20 +526,23 @@ mise install
 mise exec -- restic version
 ```
 
-Load the repository credentials from your secure copy of the backup variables (do not
-commit them):
+Load the repository credentials from your secure copy of the backup variables using
+the helper script (it exports `RESTIC_REPOSITORY`, `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, and `RESTIC_PASSWORD`):
 
 ```bash
-export RESTIC_REPOSITORY="s3:https://<namespace>.compat.objectstorage.eu-frankfurt-1.oraclecloud.com/ricsanfre-backups/restic"
-export AWS_ACCESS_KEY_ID="<access-key>"
-export AWS_SECRET_ACCESS_KEY="<secret-key>"
-export AWS_DEFAULT_REGION="eu-frankfurt-1"
-export RESTIC_PASSWORD="<restic-password>"
+source scripts/restic-env.sh
+
+# Optional: override the default secret file location
+# RESTIC_SECRETS_FILE=/path/to/restic-ansible-vars.yml source scripts/restic-env.sh
 
 restic snapshots
 restic snapshots --host oci-amd-1
 restic snapshots --host oci-amd-2
 ```
+
+The script reads `~/.secrets/backups/restic-ansible-vars.yml` by default. Never commit
+that file or the credentials it contains.
 
 Restore to a temporary directory:
 
