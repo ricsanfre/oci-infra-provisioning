@@ -73,6 +73,11 @@ ls -lh backup/
 cat backup.log
 ```
 
+A daily systemd timer (`matomo-mariadb-backup.timer`, installed by
+`make configure-matomo-backup`) runs this same script on `oci-amd-1` at
+04:00 UTC with a random delay and `UMask=0077`. The manual command above is
+still useful before an upgrade or restore test.
+
 Verify the dump is complete and copy the archive off the node where it was
 created:
 

@@ -1,0 +1,56 @@
+---
+- name: Configure scheduled Matomo MariaDB backups
+  hosts: oci-amd-1
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Check Matomo backup script and database secret exist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /home/ubuntu/DOCKER/matomo/matomo_mariadb_backup.sh
+        - /home/ubuntu/DOCKER/matomo/.db.secret
+      register: matomo_backup_files
+
+    - name: Fail if Matomo backup prerequisites are missing
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "Missing Matomo backup prerequisite: {{ item.item }}"
+      loop: "{{ matomo_backup_files.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Ensure Matomo backup output directory exists
+      ansible.builtin.file:
+        path: /home/ubuntu/DOCKER/matomo/backup
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: "0750"
+
+    - name: Install Matomo backup systemd units
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../docker-swarm/matomo/backup/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - matomo-mariadb-backup.service
+        - matomo-mariadb-backup.timer
+      notify: Reload systemd
+
+    - name: Enable and start Matomo backup timer
+      ansible.builtin.systemd:
+        name: matomo-mariadb-backup.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+...

@@ -1,4 +1,4 @@
-.PHONY: default os-upgrade init-virtualenv init-ansible configure-docker configure-iptables configure-openbao-backup
+.PHONY: default os-upgrade init-virtualenv init-ansible configure-docker configure-iptables configure-openbao-backup configure-matomo-backup
 
 init: init-ansible
 
@@ -19,3 +19,6 @@ configure-docker:
 
 configure-openbao-backup:
 	uv run ansible-playbook configure-openbao-backup.yml
+
+configure-matomo-backup:
+	uv run ansible-playbook configure-matomo-backup.yml

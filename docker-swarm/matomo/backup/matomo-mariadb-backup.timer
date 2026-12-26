@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Matomo MariaDB database backup
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=matomo-mariadb-backup.service
+
+[Install]
+WantedBy=timers.target
