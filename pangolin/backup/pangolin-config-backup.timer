@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Pangolin configuration and database backup
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=pangolin-config-backup.service
+
+[Install]
+WantedBy=timers.target

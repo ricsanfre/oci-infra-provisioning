@@ -261,7 +261,11 @@ Tracked repository layout:
 ```text
 pangolin/
 ├── docker-compose.yml
+├── pangolin_config_backup.sh
 ├── .gitignore
+├── backup/
+│   ├── pangolin-config-backup.service
+│   └── pangolin-config-backup.timer
 ├── config/
 │   ├── config.example.yml
 │   └── traefik/
@@ -273,6 +277,9 @@ pangolin/
 | Path | Tracked? | Why |
 |---|---|---|
 | `docker-compose.yml` | Yes | Reproducible Quick Install service definition; no secrets; images pinned |
+| `pangolin_config_backup.sh` | Yes | Scheduled local backup script; SQLite snapshot + config/secrets archive |
+| `backup/pangolin-config-backup.service` | Yes | systemd oneshot service for the local Pangolin backup |
+| `backup/pangolin-config-backup.timer` | Yes | Daily local backup timer (04:00 UTC) |
 | `config/config.example.yml` | Yes | Sanitized application config; `server.secret` replaced by placeholder |
 | `config/traefik/traefik_config.yml` | Yes | Static Traefik config, plugins, entrypoints, providers; no secrets |
 | `config/traefik/dynamic_config.example.yml` | Yes | Sanitized routers/middlewares; `crowdsecLapiKey` replaced by placeholder |
@@ -329,6 +336,20 @@ clear.
    - `/opt/pangolin/config/crowdsec/`
    - `/opt/pangolin/config/letsencrypt/acme.json`
    - `/opt/pangolin/config/GeoLite2-Country.mmdb`
+
+   When restoring from the restic backup configured on `oci-arm-2`:
+
+   ```bash
+   source scripts/restic-env.sh
+   restic restore latest --host oci-arm-2 --target /tmp/restore-pangolin
+   sudo tar xzf /tmp/restore-pangolin/var/backups/pangolin/pangolin-config-<timestamp>.tar.gz \
+     -C /opt/pangolin/config
+   ```
+
+   The archive includes `config.yml`, `key`, a consistent SQLite snapshot at
+   `db/db.sqlite`, `GeoLite2-Country.mmdb`, `letsencrypt/acme.json`, Traefik
+   config, and CrowdSec state/secrets. It excludes `traefik/logs`, `logs`, and
+   `db/backups`.
 4. If rebuilding a fresh installation instead of restoring an existing database,
    generate the template files:
    ```bash
@@ -356,11 +377,22 @@ clear.
 
 ## Operational notes
 
-- **Backups:** The runtime paths listed above are the backup scope; setting up
-  scheduled/restic backup is a follow-up task. At minimum, preserve `config.yml`,
-  `key`, `db/db.sqlite`, `crowdsec/`, `dynamic_config.yml`, and `acme.json`.
-  Exclude `traefik/logs/access.log` from repository/backup retention where
-  possible.
+- **Backups:** Local backup job installed by `cd ansible && make configure-pangolin-backup`:
+  - `pangolin-config-backup.timer` runs daily at 04:00 UTC on `oci-arm-2`.
+  - `/usr/local/sbin/pangolin-config-backup.sh` runs via
+    `pangolin-config-backup.service`, creates a consistent SQLite snapshot using
+    host `python3` (`sqlite3.backup` + `PRAGMA integrity_check`), and writes
+    `/var/backups/pangolin/pangolin-config-<timestamp>.tar.gz`.
+  - Included: `config.yml`, `key`, `db/db.sqlite`, `GeoLite2-Country.mmdb`,
+    `letsencrypt/acme.json`, Traefik configs, and CrowdSec config/state/secrets.
+  - Excluded: `traefik/logs`, `logs`, `db/backups`.
+  - Local retention: 10 days, minimum 5 newest archives; log
+    `/var/log/pangolin-backup.log`.
+- **Restic off-host backup:** `cd ansible && make configure-backup` installs
+  restic on `oci-arm-2` and enables `restic-backup.timer` daily at 05:00 UTC to
+  back `/var/backups/pangolin` to the shared OCI S3 repository (log
+  `/var/log/restic-pangolin.log`). `restic-clean.timer` remains on `oci-amd-1`
+  only. See [Backups and Restore](../README.md#backups-and-restore).
 - **Log growth:** CrowdSec relies on Traefik access logging; the observed access
   log had grown to hundreds of MB. Configure rotation per
   `https://docs.pangolin.net/self-host/advanced/traefik-log-rotation` or monitor
