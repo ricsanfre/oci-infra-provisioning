@@ -41,6 +41,84 @@ source of truth for this installation.
   `10.0.0.0/16`; host iptables rules for 80/51820/21820 live in
   `ansible/host_vars/oci-arm-2.yaml`.
 
+### OCI firewall configuration (Terraform and Ansible)
+
+Ingress to `oci-arm-2` is allowed at two layers. Both must be updated together:
+OCI security rules **and** host iptables rules.
+
+#### Terraform (`terraform/network.tf` and `terraform/compute.tf`)
+
+The shared security list `oci_core_security_list.tf-security-lists` in
+`terraform/network.tf` provides the base rules for the public subnet:
+
+- TCP 22 (SSH) from `0.0.0.0/0`
+- ICMP type 3 code 4 from `0.0.0.0/0`
+- all protocols from the VCN CIDR `10.0.0.0/16`
+- TCP 443 (HTTPS) from `0.0.0.0/0`
+- egress: all traffic to `0.0.0.0/0`
+
+Pangolin-specific ports are handled by the NSG
+`oci_core_network_security_group.pangolin` (display name
+`oci-arm-2-pangolin`), attached to `oci-arm-2` through
+`create_vnic_details.nsg_ids` in `terraform/compute.tf` (the `for_each` selects
+`oci-arm-2`). Its ingress rules are:
+
+| Terraform resource | Protocol / port | Source | Purpose |
+|---|---|---|---|
+| `oci_core_network_security_group_security_rule.pangolin_tcp_80` | TCP 80 | `0.0.0.0/0` | HTTP redirect / ACME HTTP-01 |
+| `oci_core_network_security_group_security_rule.pangolin_udp_51820` | UDP 51820 | `0.0.0.0/0` | Gerbil WireGuard for Newt sites |
+| `oci_core_network_security_group_security_rule.pangolin_udp_21820` | UDP 21820 | `0.0.0.0/0` | Gerbil WireGuard relay for clients |
+
+Apply Terraform changes from the `terraform/` directory after sourcing its local
+environment file (never commit `.env` or state):
+
+```shell
+cd terraform
+source .env
+tofu init
+tofu plan
+tofu apply
+```
+
+Review the plan before applying; the NSG rules and instance/NSG attachment are
+managed in place. Do not run `destroy` or replace resources.
+
+#### Ansible host iptables (`ansible/configure-iptables.yml`)
+
+The OCI Ubuntu image starts with an INPUT `REJECT` rule at position 5, so host
+rules are inserted before it at explicit sequence numbers. The playbook
+`ansible/configure-iptables.yml` applies `input_rules` from
+`ansible/group_vars/oci.yaml` (rules 5–10, including TCP 443 and Swarm traffic)
+plus `additional_input_rules` from `ansible/host_vars/oci-arm-2.yaml`:
+
+| Host rule | Port | Comment |
+|---|---|---|
+| `rule_num: 11` | TCP 80 | `Allow incoming HTTP traffic` |
+| `rule_num: 12` | UDP 51820 | `Allow incoming Pangolin UDP traffic` |
+| `rule_num: 13` | UDP 21820 | `Allow incoming Pangolin client UDP traffic` |
+
+The playbook inserts the rules and saves the result to
+`/etc/iptables/rules.v4`. Apply from `ansible/` with:
+
+```shell
+cd ansible
+make configure-iptables
+# or: uv run ansible-playbook configure-iptables.yml
+```
+
+You can verify the resulting rules on `oci-arm-2` with:
+
+```shell
+sudo iptables -S INPUT
+sudo iptables -L INPUT --line-numbers
+```
+
+Keep the rule numbering sequential and before the default `REJECT` rule when
+adding ports. When exposing a new Pangolin port, update the OCI side in
+`terraform/network.tf` **and** the host rules in
+`ansible/group_vars/oci.yaml` or `ansible/host_vars/oci-arm-2.yaml`, then run
+`make configure-iptables`.
+
 ## Architecture
 
 ```mermaid
