@@ -1,0 +1,70 @@
+---
+- name: Configure scheduled Pangolin configuration backups
+  hosts: oci-arm-2
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Check required Pangolin backup sources exist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /opt/pangolin/config/config.yml
+        - /opt/pangolin/config/key
+        - /opt/pangolin/config/db/db.sqlite
+      register: pangolin_backup_sources
+
+    - name: Fail if a required Pangolin backup source is missing
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: >-
+          Missing required Pangolin backup source: {{ item.item }}
+      loop: "{{ pangolin_backup_sources.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Create Pangolin backup directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - path: /etc/pangolin-backup
+          mode: "0700"
+        - path: /var/backups/pangolin
+          mode: "0700"
+
+    - name: Install Pangolin backup script
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../pangolin/pangolin_config_backup.sh"
+        dest: /usr/local/sbin/pangolin-config-backup.sh
+        owner: root
+        group: root
+        mode: "0750"
+
+    - name: Install Pangolin backup systemd units
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../pangolin/backup/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - pangolin-config-backup.service
+        - pangolin-config-backup.timer
+      notify: Reload systemd
+
+    - name: Enable and start Pangolin backup timer
+      ansible.builtin.systemd:
+        name: pangolin-config-backup.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true

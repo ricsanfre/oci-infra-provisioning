@@ -11,6 +11,8 @@ Repository for provisioning and configuring an Oracle Cloud Infrastructure (OCI)
   - `upgrade-os-packages.yml` — apt dist-upgrade + conditional reboot
   - `configure_docker.yml` — applies the `ricsanfre.docker` role (Docker Engine, data-root `/var/docker/lib`, json-file logging capped at 100 MB, systemd cgroup driver, adds `ubuntu` to docker group)
   - `configure-iptables.yml` — inserts INPUT ACCEPT rules before the default OCI REJECT rule and saves to `/etc/iptables/rules.v4`
+  - `configure-matomo-backup.yml`, `configure-openbao-backup.yml`, `configure-pangolin-backup.yml` — install local scheduled backup scripts/timers
+  - `configure-backup.yml` — applies the `ricsanfre.backup` role (v1.1.6, pinned in `requirements.yml`) to configure restic S3 backups on `oci-amd-1`, `oci-amd-2`, and `oci-arm-2`
   - `group_vars/oci.yaml` — shared Docker daemon options and iptables rules (443, 2376, 2377, 7946/tcp+udp, 4789/udp)
   - `host_vars/oci-arm-2.yaml` — extra rules for `oci-arm-2` only (80, 51820/udp, 21820/udp for Pangolin)
   - `roles/` — vendored Galaxy roles (gitignored); versions pinned in `requirements.yml`. Do not hand-edit these; bump versions in `requirements.yml` and reinstall.
@@ -18,7 +20,7 @@ Repository for provisioning and configuring an Oracle Cloud Infrastructure (OCI)
   - `traefik/` — reverse proxy (pinned to `oci-amd-1`, host ports 80/443, IONOS DNS-01 ACME, file + Swarm providers, external `frontend` network)
   - `matomo/` — Matomo + MariaDB (pinned to `oci-arm-1`, external `frontend`/`backend` networks)
   - `whoami/` — test service (pinned to `oci-amd-2`, external `frontend` network)
-- `pangolin/` — tracked sanitized copy of the Quick Install-generated Pangolin stack on `oci-arm-2` (host-level Docker Compose, **not** a Swarm stack): `docker-compose.yml`, config templates (`config.example.yml`, `traefik/traefik_config.yml`, `traefik/dynamic_config.example.yml`), and a deep-dive `README.md`. Runtime secrets/state (`config.yml`, `key`, `db/`, `crowdsec/`, `acme.json`, logs) are host-only and ignored via `pangolin/.gitignore`.
+- `pangolin/` — tracked sanitized copy of the Quick Install-generated Pangolin stack on `oci-arm-2` (host-level Docker Compose, **not** a Swarm stack): `docker-compose.yml`, `pangolin_config_backup.sh`, `backup/` systemd units, config templates (`config.example.yml`, `traefik/traefik_config.yml`, `traefik/dynamic_config.example.yml`), and a deep-dive `README.md`. Runtime secrets/state (`config.yml`, `key`, `db/`, `crowdsec/`, `acme.json`, logs) are host-only and ignored via `pangolin/.gitignore`.
 - `runbook/` — operational procedures for handling Renovate image PRs: `matomo-upgrade.md` (including the Docker volume code-copy caveat), `traefik-upgrade.md`, and `whoami-upgrade.md`.
 - `README.md` — authoritative architecture diagrams, provisioning procedure, and manual steps (Swarm init, overlay network creation, Traefik/Matomo operations).
 - Root `Makefile` is stale (references a non-existent `update.yml`); use `ansible/Makefile` targets instead.

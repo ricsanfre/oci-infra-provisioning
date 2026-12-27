@@ -38,7 +38,7 @@ graph TB
 
                     subgraph Instances["Compute Instances (Ubuntu 24.04, 50 GB boot)"]
                         ARM1["🖥 oci-arm-1\nVM.Standard.A1.Flex\n2 oCPU / 12 GB"]
-                        ARM2["🖥 oci-arm-2\nVM.Standard.A1.Flex\n2 oCPU / 12 GB"]
+                        ARM2["🖥 oci-arm-2\nVM.Standard.A1.Flex\n2 oCPU / 12 GB\nPangolin + restic"]
                         AMD1["🖥 oci-amd-1\nVM.Standard.E2.1.Micro\n1 oCPU / 1 GB\nMatomo DB backup + restic"]
                         AMD2["🖥 oci-amd-2\nVM.Standard.E2.1.Micro\n1 oCPU / 1 GB\nOpenBao unsealer + raft snapshot + restic"]
                     end
@@ -69,6 +69,7 @@ graph TB
     AMD2 -->|"Instance Principals\nocikms seal"| KMS
     AMD1 -->|"restic S3\nMatomo DB backups (05:00 UTC)"| BackupBucket
     AMD2 -->|"restic S3\nOpenBao raft snapshots (05:00 UTC)"| BackupBucket
+    ARM2 -->|"restic S3\nPangolin config/DB backups (05:00 UTC)"| BackupBucket
     IAMBackup -.->|"S3 access policy"| BackupBucket
 ```
 
@@ -433,14 +434,16 @@ month**; the destination bucket must remain in the tenancy home region
 |---|---|---|---|---|
 | Matomo MariaDB | `oci-amd-1` | `/var/backups/matomo` | Daily 04:00 UTC (`matomo-mariadb-backup.timer`) | Daily 05:00 UTC |
 | OpenBao unsealer raft snapshot | `oci-amd-2` | `/var/backups/openbao` | Daily 03:30 UTC (`openbao-raft-snapshot.timer`) | Daily 05:00 UTC |
+| Pangolin config, DB, secrets | `oci-arm-2` | `/var/backups/pangolin` | Daily 04:00 UTC (`pangolin-config-backup.timer`) | Daily 05:00 UTC |
 
 Local retention:
 
 - Matomo: keeps 10 days, minimum 5 newest archives
 - OpenBao: keeps 30 days, minimum 5 newest snapshots
+- Pangolin: keeps 10 days, minimum 5 newest archives
 
-Restic uses one shared repository and one shared repository password across both
-hosts:
+Restic uses one shared repository and one shared repository password across all
+hosts (`oci-amd-1`, `oci-amd-2`, `oci-arm-2`):
 
 ```text
 s3:https://<namespace>.compat.objectstorage.eu-frankfurt-1.oraclecloud.com/ricsanfre-backups/restic
@@ -454,8 +457,10 @@ Logs:
 
 - Matomo local backup: `/var/log/matomo-backup.log`
 - OpenBao local snapshot: `/var/log/openbao-backup.log`
+- Pangolin local backup: `/var/log/pangolin-backup.log`
 - Restic Matomo: `/var/log/restic-matomo.log`
 - Restic OpenBao: `/var/log/restic-openbao.log`
+- Restic Pangolin: `/var/log/restic-pangolin.log`
 
 ### Prerequisites and Terraform
 
@@ -481,6 +486,7 @@ From the repository:
 cd ansible
 make configure-matomo-backup     # installs matomo-mariadb-backup timer on oci-amd-1
 make configure-openbao-backup    # installs openbao-raft-snapshot timer on oci-amd-2
+make configure-pangolin-backup   # installs pangolin-config-backup timer on oci-arm-2
 ```
 
 Prerequisites on the hosts:
@@ -490,6 +496,10 @@ Prerequisites on the hosts:
 - OpenBao: `/etc/openbao-backup/token` (`root:root`, `0600`) containing the
   `openbao-raft-snapshot` periodic token; policy and token creation are documented in
   `docker-swarm/openbao/openbao-seal-oci.md`
+- Pangolin: `/opt/pangolin/config` on `oci-arm-2` with `config.yml`, `key`, and
+  `db/db.sqlite`; the backup script creates a consistent SQLite snapshot using
+  host `python3` and archives the config tree (including secrets, ACME data, and
+  CrowdSec state) while excluding logs and old automatic DB backups.
 
 ### Configure restic off-host backups
 
@@ -516,7 +526,7 @@ make configure-backup
 This installs restic 0.20.0, configures `/etc/restic/restic.conf` (mode `0600`), initializes
 the shared repository, and enables:
 
-- `restic-backup.timer` on both `oci-amd-1` and `oci-amd-2` (daily 05:00 UTC)
+- `restic-backup.timer` on `oci-amd-1`, `oci-amd-2`, and `oci-arm-2` (daily 05:00 UTC)
 - `restic-clean.timer` on `oci-amd-1` only (weekly Sunday 06:00 UTC)
 
 Verify timers and run a manual backup:
@@ -531,6 +541,12 @@ uv run ansible oci-amd-2 -b -m shell -a \
   "systemctl list-timers 'restic-*' openbao-raft-snapshot.timer --no-pager; \
    systemctl start restic-backup.service; \
    tail -20 /var/log/restic-openbao.log"
+uv run ansible oci-arm-2 -b -m shell -a \
+  "systemctl list-timers 'restic-*' pangolin-config-backup.timer --no-pager; \
+   systemctl start pangolin-config-backup.service; \
+   systemctl start restic-backup.service; \
+   tail -20 /var/log/pangolin-backup.log; \
+   tail -20 /var/log/restic-pangolin.log"
 ```
 
 ### Restore from a laptop
@@ -555,6 +571,7 @@ source scripts/restic-env.sh
 restic snapshots
 restic snapshots --host oci-amd-1
 restic snapshots --host oci-amd-2
+restic snapshots --host oci-arm-2
 ```
 
 The script reads `~/.secrets/backups/restic-ansible-vars.yml` by default. Never commit
@@ -568,6 +585,9 @@ restic restore latest --host oci-amd-1 --target /tmp/restore-matomo
 
 # OpenBao raft snapshot
 restic restore latest --host oci-amd-2 --target /tmp/restore-openbao
+
+# Pangolin config/DB archive (extract the .tar.gz under /var/backups/pangolin)
+restic restore latest --host oci-arm-2 --target /tmp/restore-pangolin
 ```
 
 The restic password alone is not sufficient: you also need the OCI S3 access key and
