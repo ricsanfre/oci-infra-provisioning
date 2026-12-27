@@ -372,6 +372,22 @@ If not configured this way, real client IPs will not be visible to Traefik
 
 See details in: https://community.traefik.io/t/how-to-obtain-the-real-ip-in-docker-swarm/27443
 
+### Pangolin
+
+Pangolin (dashboard, Gerbil WireGuard tunnels, Traefik, and CrowdSec) runs as a
+host-level Docker Compose stack on `oci-arm-2`, installed with the official Quick
+Install procedure. It is **not** part of the Docker Swarm and does not reuse the
+Swarm Traefik, because Pangolin requires its own Traefik sharing Gerbil's network
+namespace (`network_mode: service:gerbil`).
+
+The repo tracks sanitized copies of the Quick Install-generated compose/config
+files under [`pangolin/`](pangolin/), along with a deep-dive architecture, layout,
+and restore guide: [`pangolin/README.md`](pangolin/README.md).
+
+Runtime secrets and state (`config.yml`, `key`, SQLite DB, ACME data, CrowdSec
+state, logs, and `config.tar.gz`) are host-only and excluded via
+[`pangolin/.gitignore`](pangolin/.gitignore).
+
 ### MariaDB
 
 #### Remote connection
