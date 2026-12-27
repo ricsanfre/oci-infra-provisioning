@@ -1,0 +1,15 @@
+# Host-only Pangolin runtime files and secrets. Never commit these.
+# The tracked files are docker-compose.yml, config.example.yml,
+# traefik/traefik_config.yml, and traefik/dynamic_config.example.yml.
+config/config.yml
+config/key
+config/db/
+config/letsencrypt/
+config/crowdsec/
+config/logs/
+config/traefik/dynamic_config.yml
+config/traefik/logs/
+config/GeoLite2-*.mmdb
+config.tar.gz
+docker-compose.yml.backup
+GeoLite2-*/

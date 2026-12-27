@@ -18,6 +18,7 @@ Repository for provisioning and configuring an Oracle Cloud Infrastructure (OCI)
   - `traefik/` — reverse proxy (pinned to `oci-amd-1`, host ports 80/443, IONOS DNS-01 ACME, file + Swarm providers, external `frontend` network)
   - `matomo/` — Matomo + MariaDB (pinned to `oci-arm-1`, external `frontend`/`backend` networks)
   - `whoami/` — test service (pinned to `oci-amd-2`, external `frontend` network)
+- `pangolin/` — tracked sanitized copy of the Quick Install-generated Pangolin stack on `oci-arm-2` (host-level Docker Compose, **not** a Swarm stack): `docker-compose.yml`, config templates (`config.example.yml`, `traefik/traefik_config.yml`, `traefik/dynamic_config.example.yml`), and a deep-dive `README.md`. Runtime secrets/state (`config.yml`, `key`, `db/`, `crowdsec/`, `acme.json`, logs) are host-only and ignored via `pangolin/.gitignore`.
 - `runbook/` — operational procedures for handling Renovate image PRs: `matomo-upgrade.md` (including the Docker volume code-copy caveat), `traefik-upgrade.md`, and `whoami-upgrade.md`.
 - `README.md` — authoritative architecture diagrams, provisioning procedure, and manual steps (Swarm init, overlay network creation, Traefik/Matomo operations).
 - Root `Makefile` is stale (references a non-existent `update.yml`); use `ansible/Makefile` targets instead.
@@ -67,3 +68,4 @@ Overlay networks `frontend` and `backend` are external and must be created once 
 - Root `Makefile` is obsolete; prefer `ansible/Makefile`.
 - There are no automated tests or CI in this repo. Validate changes with `tofu fmt -check` / `tofu validate` (after `source .env` and `tofu init`) and `ansible-playbook --syntax-check` (or `uv run ansible-lint` if available) before proposing deployment commands.
 - Secrets in Docker Swarm stacks use Docker secrets backed by local files (`./.mariadb-root-password.secret`, `./.matomo-mariadb-password.secret`, `./.db.secret`, `./ionos-api-key`); keep that pattern, and never inline plaintext secrets into compose files.
+- Pangolin is a standalone host Compose stack on `oci-arm-2` (not Swarm) because Traefik must use `network_mode: service:gerbil`, which Swarm stacks do not support. Never commit its runtime `config.yml`, `config/key`, `config/db/`, CrowdSec state, ACME data, logs, or `config.tar.gz`; track only the sanitized templates in `pangolin/`.
