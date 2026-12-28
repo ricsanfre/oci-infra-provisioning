@@ -8,22 +8,24 @@
 
 gerbil:
     start_port: 51820
-    base_endpoint: "pangolin.ricsanfre.com"
+    base_endpoint: "vps.ricsanfre.com"
 
 app:
-    dashboard_url: "https://pangolin.ricsanfre.com"
+    dashboard_url: "https://vps.ricsanfre.com"
     log_level: "info"
     telemetry:
         anonymous_usage: true
 
 domains:
     domain1:
-        base_domain: "ricsanfre.com"
+        base_domain: "vps.ricsanfre.com"
+        prefer_wildcard_cert: false
+        cert_resolver: "letsencrypt"
 
 server:
     secret: "REPLACE_WITH_STRONG_RANDOM_SECRET"
     cors:
-        origins: ["https://pangolin.ricsanfre.com"]
+        origins: ["https://vps.ricsanfre.com"]
         methods: ["GET", "POST", "PUT", "DELETE", "PATCH"]
         allowed_headers: ["X-CSRF-Token", "Content-Type"]
         credentials: false
