@@ -65,7 +65,7 @@ http:
       middlewares:
         - security-headers
         - badger
-      rule: Host(`pangolin.ricsanfre.com`) && PathPrefix(`/api/v1`)
+      rule: Host(`vps.ricsanfre.com`) && PathPrefix(`/api/v1`)
       service: api-service
       tls:
         certResolver: letsencrypt
@@ -75,7 +75,7 @@ http:
       middlewares:
         - redirect-to-https
         - badger
-      rule: Host(`pangolin.ricsanfre.com`)
+      rule: Host(`vps.ricsanfre.com`)
       service: next-service
     next-router:
       entryPoints:
@@ -83,7 +83,7 @@ http:
       middlewares:
         - security-headers
         - badger
-      rule: Host(`pangolin.ricsanfre.com`) && !PathPrefix(`/api/v1`)
+      rule: Host(`vps.ricsanfre.com`) && !PathPrefix(`/api/v1`)
       service: next-service
       tls:
         certResolver: letsencrypt
@@ -93,7 +93,7 @@ http:
       middlewares:
         - security-headers
         - badger
-      rule: Host(`pangolin.ricsanfre.com`)
+      rule: Host(`vps.ricsanfre.com`)
       service: api-service
       tls:
         certResolver: letsencrypt

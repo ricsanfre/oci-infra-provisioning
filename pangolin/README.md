@@ -34,8 +34,15 @@ source of truth for this installation.
 - Current public IP: `152.70.45.186` (ephemeral — DNS depends on it; verify/reserve
   before relying on it for long-lived DNS records).
 - Current private IP: `10.0.0.131` (VCN `10.0.0.0/16`).
-- DNS: `pangolin.ricsanfre.com` and the Pangolin resource hostnames (currently
-  `media.ricsanfre.com`) point to `oci-arm-2`.
+- DNS: `vps.ricsanfre.com` (dashboard/API and Gerbil base endpoint) and the
+  wildcard `*.vps.ricsanfre.com` (Pangolin resources, currently
+  `media.vps.ricsanfre.com`) point to `oci-arm-2`.
+- Domain configuration: `config/config.yml` sets `gerbil.base_endpoint`,
+  `app.dashboard_url`, CORS origins, and `domains.domain1.base_domain` to
+  `vps.ricsanfre.com` (`prefer_wildcard_cert: false`,
+  `cert_resolver: letsencrypt`). `config/traefik/dynamic_config.yml` routes
+  ``Host(`vps.ricsanfre.com`)``; Pangolin creates resource hostnames in its
+  database under `*.vps.ricsanfre.com`.
 - OCI NSG `oci-arm-2-pangolin` allows TCP 80, UDP 51820, UDP 21820.
 - Shared OCI security list allows TCP 443 from the internet and all traffic from
   `10.0.0.0/16`; host iptables rules for 80/51820/21820 live in
@@ -147,7 +154,7 @@ flowchart TB
         PANGOLIN -->|"dynamic routers/services"| TRAEFIK
     end
 
-    NEWT["Newt site\n(site subnet 100.89.128.4/30)\nJellyfin target :65146"]
+    NEWT["Newt site\n(site subnet 100.89.128.4/30)\nJellyfin target :64786"]
     SWARM["oci-amd-1 — Docker Swarm\nTraefik serves swarm stacks only"]
 
     Internet -->|"TCP 80/443"| TRAEFIK
@@ -162,7 +169,7 @@ flowchart TB
 Gerbil creates `wg0` (`100.89.128.1/24`) **inside its own Docker network
 namespace** and adds WireGuard peers, routes, firewall rules, and MSS clamping
 inside that namespace. Pangolin resource targets are addressed by their Gerbil
-site IPs (for example `http://100.89.128.4:65146`), so the process forwarding
+site IPs (for example `https://100.89.128.4:64786`), so the process forwarding
 traffic to them must be in that namespace or have a route into it.
 
 The compose file therefore sets:
@@ -187,7 +194,7 @@ Consequences:
 ### Request and tunnel flows
 
 1. **Dashboard / API**
-   - Client connects to `https://pangolin.ricsanfre.com`.
+   - Client connects to `https://vps.ricsanfre.com`.
    - Traefik matches the dashboard routers from
      `/etc/traefik/dynamic_config.yml`: `next-service` (`pangolin:3002`) and
      `api-service` (`pangolin:3000`).
@@ -195,16 +202,16 @@ Consequences:
    - CrowdSec's bouncer middleware on the `websecure` entrypoint checks/adds
      decisions via `crowdsec:8080` and AppSec via `crowdsec:7422`.
 
-2. **Published resources (e.g. `media.ricsanfre.com`)**
+2. **Published resources (e.g. `media.vps.ricsanfre.com`)**
    - Pangolin exposes its current routing table at
      `http://pangolin:3001/api/v1/traefik-config`.
    - Traefik polls that endpoint every 5 seconds and creates resource routers,
      services, and Badger middleware dynamically.
    - For the current Jellyfin resource, the generated service target is
-     `http://100.89.128.4:65146`, reached through `wg0`.
+     `https://100.89.128.4:64786`, reached through `wg0`.
 
 3. **Tunnels**
-   - Newt sites connect outbound to `pangolin.ricsanfre.com:51820/udp`
+   - Newt sites connect outbound to `vps.ricsanfre.com:51820/udp`
      (Gerbil). Client relay traffic uses `21820/udp`.
    - Gerbil obtains its configuration from `http://pangolin:3001/api/v1/` and
      registers its reachable API at `http://gerbil:3004`.
@@ -369,9 +376,9 @@ clear.
    sudo docker compose logs -f pangolin gerbil traefik crowdsec
    ```
 6. Verify:
-   - `https://pangolin.ricsanfre.com` loads with a valid certificate.
+   - `https://vps.ricsanfre.com` loads with a valid certificate.
    - Dashboard login works.
-   - The Newt site shows online and `media.ricsanfre.com` reaches Jellyfin.
+   - The Newt site shows online and `media.vps.ricsanfre.com` reaches Jellyfin.
    - `sudo docker exec crowdsec cscli lapi status` succeeds.
    - Traefik logs show no provider/plugin errors.
 
